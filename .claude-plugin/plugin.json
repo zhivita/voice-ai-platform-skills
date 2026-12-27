@@ -1,0 +1,24 @@
+{
+  "name": "zhivita-paas-skills",
+  "version": "0.1.0",
+  "description": "Developer skills and full HTTP/WebSocket API specifications for ZhiVita AI Open Platform (platform.zhivita.com).",
+  "author": {
+    "name": "Yiwise · ZhiVita Platform",
+    "email": "support@zhivita.com",
+    "url": "https://platform.zhivita.com"
+  },
+  "homepage": "https://platform.zhivita.com/docs",
+  "repository": "https://github.com/zhivita/zhivita-paas-skills",
+  "license": "MIT",
+  "keywords": [
+    "zhivita",
+    "taiyi-live",
+    "taiyi-jev",
+    "voice-ai",
+    "full-duplex",
+    "asr",
+    "tts",
+    "systemone"
+  ],
+  "skills": "./skills/"
+}

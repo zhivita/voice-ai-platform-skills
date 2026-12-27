@@ -1,0 +1,22 @@
+{
+  "name": "zhivita-paas-skills",
+  "owner": {
+    "name": "Yiwise · ZhiVita Platform",
+    "email": "support@zhivita.com"
+  },
+  "metadata": {
+    "description": "Official AI coding agent skills for ZhiVita AI Open Platform (platform.zhivita.com)",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "zhivita-paas-skills",
+      "source": "./",
+      "description": "ZhiVita PaaS HTTP & WebSocket API reference skills (Taiyi Live, TCM, ASR, TTS & Voice Cloning, Taiyi Jev System One, Gender Detection, Voice Assistant Detection).",
+      "version": "0.1.0",
+      "homepage": "https://platform.zhivita.com/docs",
+      "repository": "https://github.com/zhivita/zhivita-paas-skills",
+      "license": "MIT"
+    }
+  ]
+}
