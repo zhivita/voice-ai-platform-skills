@@ -1,104 +1,36 @@
 # 实时语音交互接口 V1 (`Taiyi Live` / `realtime-voice-v1`)
 
-本文定义 ZhiVita 实时语音交互接口 V1 的公开全双工 WebSocket 协议，适用于 **Taiyi Live Flash**（`taiyi-live-flash`）与 **Taiyi Live Pro**（`taiyi-live-pro`）。
+本文定义 ZhiVita 实时语音交互接口 **V1**（`protocol: "realtime-voice-v1"`）的公开协议，适用于 **Taiyi Live Flash**（`taiyi-live-flash`）与 **Taiyi Live Pro**（`taiyi-live-pro`）。
 
-客户端通过单条全双工 WebSocket 连接持续发送麦克风音频和设备实际播放参考音频，接收 AI 音频、实时字幕、状态通知及播放控制命令。
-
-- **协议标识**：消息中的 `protocol` 固定为 `"realtime-voice-v1"`，客户端须原样提交并校验服务端返回值。
-- **帧格式硬约束**：所有上下行消息**统一使用 UTF-8 WebSocket 文本帧（Text Frame）**，每帧只包含一个 JSON 对象；音频通过标准 Base64 字符串传递，**禁止发送 WebSocket 二进制帧（Binary Frame）**。
+客户端通过单条全双工 WebSocket **文本帧（Text Frame）** 连接持续发送麦克风音频与设备实际播放参考音频，接收 AI 语音、字幕、状态通知及平滑播放控制命令。所有上下行消息每帧只包含一个 UTF-8 JSON 对象，音频以标准 Base64 字符串编码，**禁止发送 WebSocket 二进制帧**。
 
 ---
 
-## 1. 模型规格与接入地址
+## 1. 接口地址、鉴权与计费
 
-两款产品共用同一接口端点 `/v1/realtime`，按 `model` 参数路由并按各自单价独立计费：
+两款产品共用同一接口端点 `/v1/realtime`，按 `model` 参数路由并按各自单价独立结算：
 
-| 模型名称 | 模型代码 (`model`) | 服务端 WebSocket 地址 | 定位与适用场景 | 标准定价 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Taiyi Live Flash** | `taiyi-live-flash` | `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash` | 极致低首包时延，高速实时语音对话交互 | ¥0.200 / 分钟 |
-| **Taiyi Live Pro** | `taiyi-live-pro` | `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-pro` | 更强复杂意图推理、多轮深度协商与异议安抚 | ¥0.300 / 分钟 |
-
-### 会话与职责边界
-
-- **一连接一会话**：连接成功即创建会话，连接断开即结束会话。断线重连会创建全新会话，不恢复旧会话，也不重放旧音频。客户端无需调用单独的创建会话、提交话轮、触发回复或关闭会话接口。
-- **客户端职责**：音频采集、重采样、播放、平滑淡出/渐入收尾，以及真实播放进度与回执上报（`playback.report`）。
-- **服务端职责**：话轮起止判断、回复生成、MCP 工具调用执行及打断/续播/附和交互决策。
-- **客户端禁忌**：**不要**根据转写内容自行请求回复；**不要**根据话轮编号（`turnId`）变化或 `interaction.action` 通知自行取消音频，播放器控制**只以 `playback.command` 为准**。
-
----
-
-## 2. 鉴权、握手状态码与关闭码
-
-- **服务端直连**：在 WebSocket HTTP Upgrade 握手头携带 `Authorization: Bearer <api_key>`（禁止通过 URL Query 传递 `api_key`）。
-- **浏览器端直连**：先由业务后端换取 60s 有效短期令牌 `ek_xxx`，再连接 `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash&token=ek_xxx`。
-
-| 阶段 | 状态码 | 含义与处理建议 |
-| :--- | :--- | :--- |
-| WebSocket 握手 | `HTTP 101` | 升级成功，等待首条 `session.created` |
-| WebSocket 握手 | `HTTP 400` | URL 参数非法或 `model` 取值不支持 |
-| WebSocket 握手 | `HTTP 401` | 缺少 `api_key` / 短期令牌，或密钥无效 |
-| WebSocket 握手 | `HTTP 403` | 来源 IP/Origin 策略拒绝、账户欠费或超出月度预算上限 |
-| WebSocket 握手 | `HTTP 429` | 并发会话容量或频率超限，稍后指数退避重连 |
-| WebSocket 握手 | `HTTP 503` | 服务暂不可用，稍后重试 |
-| WebSocket 关闭 | `1000` | 会话正常结束（客户端主动挂断也直接执行 `Close(1000)`） |
-| WebSocket 关闭 | `1011` | 服务端致命业务错误关闭连接 |
-| WebSocket 关闭 | `1013` | 会话并发容量已满，连接建立后保护性关闭 |
-
-握手被拒绝时不会收到 WebSocket 业务消息；升级成功后，业务错误通过下行 `error` 消息通知。
-
----
-
-## 3. 通用消息格式与 5 大关联 ID
-
-### 3.1 客户端上行公共字段
-
-| 字段 | 类型 | 必填 | 说明 |
+| 模型规格 | WebSocket 地址 | 产品定位 | 计费定价 |
 | :--- | :--- | :--- | :--- |
-| `eventId` | string | 是 | 本连接内唯一，非空，最长 128 字符 |
-| `type` | string | 是 | 上行消息类型（仅 4 类，见第 4 节） |
+| **Taiyi Live Flash** | `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash` | 极致低首包时延，高速实时语音对话 | `¥0.200 / 分钟`（按秒计费） |
+| **Taiyi Live Pro** | `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-pro` | 更强复杂意图推理、多轮深度协商与异议安抚 | `¥0.300 / 分钟`（按秒计费） |
 
-- 上行消息无需携带 `sessionId`、`serverSeq` 或时间戳。
-- 非音频消息按 `eventId` 去重；`audio.input` 的 `eventId` 和 `frameSeq` 均不得重复，不重发旧音频帧。
-
-### 3.2 服务端下行公共字段
-
-所有下行消息均包含以下公共字段（服务端返回的未列明附加字段客户端应忽略）：
-
-| 字段 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `eventId` | string | 服务端生成的事件唯一 ID |
-| `type` | string | 下行消息类型（共 20 类，见第 5 节） |
-| `sessionId` | string | 当前 WebSocket 会话唯一 ID（排查问题必带） |
-| `serverSeq` | integer | 从 `1` 开始，按连接内下发顺序连续递增 |
-| `timestamp` | integer | 服务端事件 Unix 毫秒时间戳（`timestamp = createdAt + sessionOffsetMs`） |
-| `sessionOffsetMs` | integer | 自会话创建起经过的单调时钟毫秒数（非负） |
-
-> 多个事件发生在同一毫秒时，**处理顺序严格以 `serverSeq` 为准**，不要按时间戳延迟执行播放命令。
-
-### 3.3 五大核心关联标识
-
-| 字段 | 含义 |
-| :--- | :--- |
-| `sessionId` | 会话唯一标识（所有下行消息必带） |
-| `eventId` | 单条消息唯一标识（`session.pong` 与 `error` 通过 `relatedEventId` 指回触发该响应的上行 `eventId`） |
-| `turnId` | 用户话轮编号（字符串，可能跳号；无关联播报如开场白可为 `"-1"` 或 `null`） |
-| `responseId` | 单次 AI 播报唯一标识；一个 `turnId` 可关联多个 `responseId`，字幕、音频缓存、进度与控制命令均按 `responseId` 管理 |
-| `commandId` | 单次播放控制命令标识，用于 `playback.report` 关联执行回执 |
+- **服务端鉴权与追踪**：握手请求头携带 `Authorization: Bearer <api_key>`，可选传入 `X-Request-Id`；握手响应头回传 `X-Request-Id`，并在 `error` 与 `session.closed` 中以 `request_id` 字段原样回显。
+- **浏览器端鉴权**：严禁在前端硬编码永久 `api_key`。请先通过业务后端换取 60s 有效短期令牌 `ek_xxx`，再连接 `wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash&token=ek_xxx`。
+- **计费口径**：建联成功后按有效上行音频帧（`160ms`/帧）累计时长按秒计费，每累计 `30` 秒分片结算、断开时补齐尾差；**单次会话不足 5 秒按 5 秒计费，超过 5 秒按秒向上取整计费**（仅建联失败或服务端异常不计费）。
+- **一连接一会话与职责边界**：
+  - 连接成功即创建会话，断开即结束（断线重连会创建全新会话，不恢复旧会话）；主动挂断直接执行 WebSocket `Close(1000)`。
+  - 客户端负责采集、重采样、播放、平滑收尾与真实播放回执上报；**切勿**根据转写自行请求回复，也**切勿**根据 `turnId` 变化或 `interaction.action` 自行取消播放，播放器操作**只以 `playback.command` 为准**。
 
 ---
 
-## 4. 客户端上行消息（共 4 类，全部必须实现）
+## 2. 客户端上行消息（4 类 JSON 文本帧，不发二进制帧）
 
-客户端只发送以下 4 类业务消息；主动结束通话直接执行 WebSocket `Close(1000)`：
+所有上行消息均包含本连接内唯一的非空 `eventId`（最长 128 字符）与 `type`：
 
-| `type` | 发送时机 | 是否必须实现 |
-| :--- | :--- | :--- |
-| `session.configure` | 收到 `session.created` 后 **10 秒内**发送一次 | 必须 |
-| `audio.input` | 收到 `session.ready` 后，通话期间每 **160ms** 连续发送 | 必须 |
-| `playback.report` | 实际播放状态变化、`playback.command` 执行完成（**2 秒内**）或播放失败时 | 必须 |
-| `session.ping` | 无其他有效上行消息时，建议每 **15 秒**发送 | 必须 |
+### 2.1 `session.configure`（建连配置）
 
-### 4.1 `session.configure`：配置本次会话
+收到 `session.created` 后 **10 秒内**发送一次（消息体积上限 `1,411,072` B；首次合法配置生效后在本连接内锁定，重复发送返回非致命 `invalid_state`）：
 
 ```json
 {
@@ -126,45 +58,27 @@
 }
 ```
 
-| 字段 | 类型 | 必填 | 默认值 / 约束说明 |
-| :--- | :--- | :--- | :--- |
-| `protocol` | string | 是 | 固定 `"realtime-voice-v1"`，须与 `session.created.protocol` 一致 |
-| `mode` | string | 否 | `"standard"`（极速对话模式，延迟更低，默认）或 `"native_audio"`（原声深度理解模式，直接理解用户原始语音）；区分大小写，两种模式均支持 `enabledTools` 且消息格式完全相同 |
-| `sample_rate` | integer | 否 | 默认 `8000`，仅支持 `8000` / `16000`（Hz）；统一控制上行 `audio.input`、`speaker.referencePcm` 及下行 `audio.output.*` 采样率 |
-| `userTranscript` | boolean | 否 | 默认 `true`，是否推送用户实时文字字幕 `transcript.updated`（仅接受布尔值） |
-| `userNoResponseTimeoutMs` | integer | 否 | 默认 `5000` 毫秒，范围 `0..3600000`；传 `0` 关闭无应答主动追问 |
-| `openingText` | string | 否 | 默认 `""`（不播报）；trim 后最多 `1000` 个 UTF-16 字符。非空时在 `session.ready` 前完成整句合成（失败返回致命错误结束会话），就绪后以 `phase="opening"` 自动下发 |
-| `openingInterruptibleRatio` | number | 否 | 默认 `0`，范围 `[0, 1]`：`0` 立即允许打断，`0.5` 实际播满 50% `playedSamples` 后开放打断，`1` 播完后开放打断 |
-| `enabledTools` | object[] | 否 | 默认 `[]`，最多 `128` 项 MCP 工具定义（见下表） |
-| `systemPrompt` | string | 否 | trim 后最多 `20000` 个 UTF-16 字符；省略或空串使用默认提示词 |
-| `toolSystemPrompt` | string | 否 | trim 后最多 `20000` 字符；工具选择专用提示词，留空沿用 `systemPrompt` |
-| `tts` | object | 否 | `{ voiceId, speed, volume }`：`voiceId` 取自 `GET /v1/audio/tts/voices` 的 `code`（如 `"zhangwei"`、`"zhoulang"`、`"liuqi"`，区分大小写，不可传空串或 `null`）；`speed` 与 `volume` 范围 `[0.5, 2.0]`，默认 `1.0` |
-| `speaker` | object | 否 | 默认 `{"mode": "denoise"}`：`mode` 为 `"denoise"`（通用人声降噪，**禁止**传 `referencePcm` 或 `name`）或 `"registered"`（声纹锁定，**必填** `referencePcm`：单声道 `pcm_s16le` 裸采样标准 Base64，无 WAV 头无前缀，与会话 `sample_rate` 一致，时长 `1s~10s`，解码后 8kHz 为 `16000~160000` 偶数字节、16kHz 为 `32000~320000` 偶数字节；可选 `name` 最长 128 字符；注册完成后才下发 `session.ready`） |
-| `backchannel` | object | 否 | 默认 `{"mode": "low"}`：`mode` 取值 `"low"`（较少附和）或 `"high"`（更积极附和），区分大小写 |
+- `protocol`（必填）：固定 `"realtime-voice-v1"`
+- `mode`：`"standard"`（默认，极速对话）或 `"native_audio"`（原声深度理解）；两种模式均支持 `enabledTools`
+- `sample_rate`：`8000`（默认）或 `16000` Hz（同时决定上下行音频与 `speaker.referencePcm` 采样率）
+- `userTranscript`：默认 `true`，是否推送用户实时文字字幕 `transcript.updated`
+- `userNoResponseTimeoutMs`：默认 `5000`（范围 `0..3600000` ms；传 `0` 关闭无应答主动追问）
+- `openingText`：开场白文本（默认 `""`，trim 后最多 `1000` 字符；非空时在 `session.ready` 前合成完毕并自动下发）
+- `openingInterruptibleRatio`：开场白可打断比例（范围 `[0, 1]`，默认 `0`；例如 `0.5` 表示实际播满 50% `playedSamples` 后才开放打断）
+- `systemPrompt` / `toolSystemPrompt`：各自最多 `20000` 字符
+- `enabledTools`：最多 `128` 项外部 MCP 工具定义对象数组，单项含 `{ name, description, inputSchema, serverUrl, title?, outputSchema? }`
+- `tts`：`{ voiceId, speed: [0.5, 2.0], volume: [0.5, 2.0] }`（`voiceId` 取自 `GET /v1/audio/tts/voices` 返回的音色 `code`，如 `"zhangwei"`、`"zhoulang"`、`"zhaosusu"`、`"zhangxin"`、`"chenyuan"`、`"liuqi"`）
+- `speaker`：`{"mode": "denoise"}`（默认通用人声降噪，禁止附带 `referencePcm` / `name`）或 `{"mode": "registered", "referencePcm": "<1s~10s 单声道 pcm_s16le 裸采样标准 Base64>", "name": "..."}`（8kHz 解码后 `16000~160000` 偶数字节；16kHz 解码后 `32000~320000` 偶数字节）
+- `backchannel`：`{"mode": "low" | "high"}`（默认 `"low"`）
 
-> **配置锁定约束**：首次合法配置生效后在本连接内固定；用新 `eventId` 再次发送配置会返回非致命 `INVALID_STATE`。除明确允许空串的字段外，**切勿用 `null` 或空串代替默认值**。
+### 2.2 `audio.input`（连续双轨音频推流与 16 帧流控）
 
-#### `enabledTools` 单项结构（挂载外部 MCP 工具）
+`session.ready` 后每 **`160ms`** 持续发送，静音不断帧（无声填全零字节 Base64）：
 
-| 字段 | 类型 | 必填 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `name` | string | 是 | 非空且在本次 `enabledTools` 内唯一，最长 256 字符 |
-| `description` | string | 是 | 非空工具能力说明（业务触发时机建议写入 `toolSystemPrompt`） |
-| `inputSchema` | object | 是 | 对象型 JSON Schema；无参工具传 `{"type":"object","properties":{}}` |
-| `serverUrl` | string | 是 | 非空绝对 `http://` 或 `https://` MCP 地址（不含凭证与 `#fragment`） |
-| `title` | string / null | 否 | 展示标题，不参与路由 |
-| `outputSchema` | object / null | 否 | 工具输出 JSON Schema |
-
-### 4.2 `audio.input`：连续双轨音频输入与 16 帧背压流控
-
-必须在收到 `session.ready` 后开始发送。麦克风轨与实际播放参考轨共享同一媒体时钟，每帧固定 **160ms**：
-
-| 规格项 | `sample_rate = 8000`（默认） | `sample_rate = 16000` |
+| 规格项 | `8000 Hz`（默认） | `16000 Hz` |
 | :--- | :--- | :--- |
-| 编码 / 声道 | `pcm_s16le` 裸采样 / 单声道 | `pcm_s16le` 裸采样 / 单声道 |
-| 帧时长 / 采样数 | `160ms` / `1280` 个采样 | `160ms` / `2560` 个采样 |
-| 单轨解码字节数 | `2560` 字节 | `5120` 字节 |
-| 单轨 Base64 长度 | `3416` 字符（无换行、无文件头、无前缀） | `6828` 字符（无换行、无文件头、无前缀） |
+| 单轨编码 | 单声道裸 `pcm_s16le` | 单声道裸 `pcm_s16le` |
+| 单帧采样数 / 字节数 | `1280` 采样 / `2560 B`（Base64 `3416` 字符） | `2560` 采样 / `5120 B`（Base64 `6828` 字符） |
 | `startSample` | `frameSeq * 1280` | `frameSeq * 2560` |
 
 ```json
@@ -174,7 +88,7 @@
   "frameSeq": 10,
   "startSample": 12800,
   "microphonePcm": "<单轨麦克风 PCM 的 Base64>",
-  "playbackReferencePcm": "<单轨实际播放参考 PCM 的 Base64>",
+  "playbackReferencePcm": "<单轨设备真实播出 AI 波形的 Base64>",
   "playback": {
     "state": "playing",
     "responseId": "r_001",
@@ -183,17 +97,13 @@
 }
 ```
 
-- `frameSeq`：从 `0` 开始，每帧严格 `+1`。
-- `microphonePcm`：当前 160ms 麦克风音轨（无声填全零字节 Base64）。
-- `playbackReferencePcm`：同一 160ms 内**设备实际播出的 AI 波形**（含淡出尾音与恢复渐入，**不可用未播缓存替代**；`idle` 时必须全零）。
-- `playback.state`：`"idle"`（当前无实际播出）| `"playing"`（播放 `kind="reply"`）| `"backchannel"`（播放 `kind="backchannel"`）。
-- `playback.responseId`：当前播放的 `responseId`；`idle` 时必须为 `null`。
-- `playback.playedSamples`：当前响应累计已实际播出的原始采样数（单调不减、不超过已收到总数；`idle` 时必须为 `0`）。
-- **16 帧流控**：服务端通过 `audio.input.ack` 返回累计确认序号 `throughFrameSeq`（收到首个确认前视为 `-1`）。客户端**未确认帧数 = 已发送帧数 - (`throughFrameSeq` + 1)，最多 16 帧**；达到 16 帧时必须暂停发送，等待新的 `audio.input.ack`。
+- `playbackReferencePcm`：同一 160ms 内设备**真实播出**的 AI 波形（含淡出尾音与渐入恢复，不可用未播缓存代替；`idle` 时全零）。
+- `playback`：`state` 为 `"idle"` | `"playing"` | `"backchannel"`；`idle` 时 `responseId: null` 且 `playedSamples: 0`。
+- **16 帧背压流控**：未确认帧数 = `已发送帧数 - (throughFrameSeq + 1)`，上限 **`16` 帧**（结合 `audio.input.ack.throughFrameSeq` 流控；超限会触发 `4429 input_backpressure`）。
 
-### 4.3 `playback.report`：实际播放状态与命令执行回执
+### 2.3 `playback.report`（真实播放状态与 2 秒命令回执）
 
-报告播放设备真实执行结果（**绝不可将收到音频分片或收到 `audio.output.end` 当作播放完毕**）：
+上报播放设备真实状态（`state`: `"playing"` / `"paused"` / `"completed"` / `"cancelled"` / `"discarded"` / `"failed"`；`reason`: `"natural"` / `"command"`）：
 
 ```json
 {
@@ -208,83 +118,88 @@
 }
 ```
 
-- `state` 取值：`"playing"` | `"paused"` | `"completed"` | `"cancelled"` | `"discarded"`。
-- `reason` 取值：`"natural"`（自然开始/播完）| `"command"`（响应服务端 `playback.command`）。
-- **2 秒回执硬约束**：每个 `playback.command` 必须在 **2 秒内**返回携带对应 `commandId` 的匹配回执：
-  - `pause` -> `"paused"` 或 `"completed"`
-  - `resume` -> `"playing"` 或 `"completed"`
-  - `cancel` -> `"cancelled"` 或 `"discarded"`
-- **时序顺序要求**：包含该响应最后一段实播波形的 `audio.input` **必须先于**终态或暂停 `playback.report` 发送。
+- 每个 `playback.command` 必须在 **`2` 秒内**携带 `commandId` 返回匹配回执（`pause` -> `paused|completed`；`resume` -> `playing|completed`；`cancel` -> `cancelled|discarded`）；超时或违规将触发 `4400 playback_protocol_error`。
+- 包含该响应最后一段实播波形的 `audio.input` 须先于终态或暂停回执发送。
 
-### 4.4 `session.ping`：心跳保活
+### 2.4 `session.ping`（心跳保活）
 
-- 无其他有效上行消息时建议每 **15 秒**发送一次：`{"eventId": "c_ping_001", "type": "session.ping"}`，服务端返回 `session.pong`。
-- 连续 **45 秒**无任何有效上行消息，服务端将关闭会话。
-- 心跳**不会延长**建连后 10 秒内必须发送首次 `session.configure` 的期限。
+`{"eventId": "c_ping_001", "type": "session.ping"}`：无其他有效上行时建议每 **`15` 秒**发送一次（连续 **`45` 秒**无有效上行服务端关闭连接；心跳不延长建连后 10 秒首次配置期限）。
 
 ---
 
-## 5. 服务端下行消息（共 20 类）
+## 3. 服务端下行消息（共 21 类）
 
-| 分类 | `type` | 客户端主要处理逻辑 |
+所有下行消息包含公共字段 `eventId`、`type`、`sessionId`、`serverSeq`（从 1 连续递增，同一毫秒内按 `serverSeq` 顺序处理）、`timestamp`、`sessionOffsetMs`：
+
+| 分类 | 消息类型 (`type`) | 说明 |
 | :--- | :--- | :--- |
-| 会话 | `session.created` | 记录 `sessionId` 与默认格式，**10 秒内**提交 `session.configure` |
-| 会话 | `session.progress` | 可选展示初始化进度（`connecting` / `configuring` / `registering_speaker` / `synthesizing_opening`） |
-| 会话 | `session.ready` | 记录生效配置（`mode`、`sample_rate`、`userTranscript`、`speaker`、`tts`、`backchannel`、`limits`），开始发 `audio.input` |
-| 会话 | `session.pong` | 心跳响应（携带 `relatedEventId`） |
-| 会话 | `session.hangup` | 收到服务端挂机信号（`reason`: `algorithm_finish` / `farewell`），停止发送 `audio.input`，排空本地播放后关闭连接 |
-| 会话 | `session.closed` | 释放媒体资源并断开（原因：`connection_closed` / `hangup` / `max_duration` / `error`） |
-| 输入确认 | `audio.input.ack` | 更新 `throughFrameSeq`，控制未确认帧 `<= 16` |
-| 转写 | `transcript.updated` | 按 `turnId` + `revision` **整句覆盖**显示用户转写（`event`: `StartOfTurn` / `UpdateOfTurn` / `EagerEndOfTurn` / `TurnResumed` / `EndOfTurn`） |
-| 回复 | `response.started` | 为 `responseId` 创建独立状态和音频缓存（`kind`: `reply` / `backchannel`） |
-| 回复 | `response.text` | 整句覆盖完整待播文本 |
-| 回复 | `response.timing` | 可选展示大模型耗时 `llmMs` |
-| 回复 | `response.played_text` | 整句覆盖已播文本（**推荐作为 UI 字幕源**） |
-| 回复 | `response.skipped` | 工具追问重复或为空被跳过，不新建播报缓存 |
-| 音频 | `audio.output.start` | 初始化响应音频及 `server-release-plan-v1` 平滑收尾参数（80ms 尾音：8k 为 `640` 采样、16k 为 `1280` 采样；20ms 静音：8k 为 `160`、16k 为 `320`） |
-| 音频 | `audio.output.chunk` | 校验、缓存并流式播放 `pcm`（Base64），更新 `releaseCuts` |
-| 音频 | `audio.output.end` | 标记服务端合成下发结束（`status`、`samples`），**继续播完本地缓存后**上报 `state="completed"` |
-| 播放控制 | `playback.command` | 执行 `operation`（`pause` / `resume` / `cancel`），并在 **2 秒内**回执 `playback.report` |
-| 业务状态 | `agent.state` | 展示 Agent 状态：`listening` / `waiting` / `speaking` |
-| 交互通知 | `interaction.action` | 仅作 UI 状态/动作通知展示（`STOP` / `RESUME` / `BACKCHANNEL`，携带 `responseId` / `turnId`），**只按 `playback.command` 操作播放器** |
-| 错误 | `error` | 按 `error.fatal` 布尔值决定继续会话或清理结束 |
+| 会话生命周期 | `session.created` / `session.progress` / `session.ready` / `session.pong` / `session.hangup` / `session.closed` | `session.hangup` 携带挂机原因（`algorithm_finish` / `farewell`）；`session.closed` 携带 `request_id`、`reason`（`connection_closed` / `hangup` / `max_duration` / `error`）、`lastAcceptedFrameSeq`、`durationMs` |
+| 输入确认与转写 | `audio.input.ack` / `transcript.updated` | `transcript.updated` 按 `turnId` + `revision` **整句覆盖**；开场白不可打断阶段附带可选 `openingBlocked: true` 与 `hint` 提示 |
+| 回复与字幕 | `response.started` / `response.text` / `response.timing` / `response.played_text` / `response.skipped` | 推荐使用 `response.played_text` 渲染与实际语音同步的 AI 字幕（整句覆盖） |
+| 流式音频输出 | `audio.output.start` / `audio.output.chunk` / `audio.output.end` | 按 `server-release-plan-v1`（`releaseConfig` + `releaseCuts`）实现最长 80ms 渐弱（8k `640` / 16k `1280` 采样）+ 20ms 静音（8k `160` / 16k `320` 采样）平滑收尾与反向渐入恢复；收到 `audio.output.end` 后继续播完本地缓存再上报 `completed` |
+| 播放与状态控制 | `playback.command` / `agent.state` / `interaction.action` | `agent.state` 为 `listening`/`waiting`/`speaking`；`interaction.action` 为 `STOP`/`RESUME`/`BACKCHANNEL` 状态通知；**播放器仅按 `playback.command`（`pause`/`resume`/`cancel`）执行并在 2 秒内回执** |
+| 开场白保护 | **`opening.uninterruptible`** | 当开场白处于 `openingInterruptibleRatio` 保护期拦截话轮/打断事件时推送（含 `responseId`、`turnId`、`sourceEvent`、`interruptibleRatio`、`playedRatio`、`playedSamples`、`totalSamples`、`message`），**仅供 UI 提示，不触发打断或回复** |
+| 错误通知 | **`error`** | 统一标准嵌套错误帧，顶层携带 `request_id`（`snake_case`） |
+
+### `opening.uninterruptible` 示例
+
+```json
+{
+  "type": "opening.uninterruptible",
+  "responseId": "opening-c_001",
+  "turnId": "1",
+  "sourceEvent": "STOP",
+  "interruptibleRatio": 0.5,
+  "playedRatio": 0.25,
+  "playedSamples": 4000,
+  "totalSamples": 16000,
+  "message": "当前开场白处于 50% 不可打断阶段（已播 25%），暂不处理打断与回复"
+}
+```
 
 ---
 
-## 6. 暂停、恢复、取消与平滑收尾（`server-release-plan-v1`）
+## 4. 错误帧与 WebSocket 关闭码
 
-1. 按 `responseId` 保存原始 PCM、当前播放头位置及 `releaseCuts`（新分片覆盖重叠区域）。
-2. 收到 `playback.command` 的 `pause` 或 `cancel` 时，按当前播放头查出保留尾音采样数（最多 `maxReleaseSamples`，只取已收到但尚未播放的采样）。
-3. 将 `fadeGains` 线性插值拉伸覆盖整段尾音（末点衰减至 `0`），并在尾音后追加 `silenceSamples` 个零采样（最长 80ms 淡出尾音 + 20ms 静音）。
-4. 收尾波形仍须如实回传至 `audio.input.playbackReferencePcm`；`playedSamples` **只累计消耗的原始语音采样**，不计入额外补的 `silenceSamples` 静音采样。
-5. `pause` 保留尾音后的未播缓存；收到 `resume` 时从尾音消耗后的原始位置继续，用反向 `fadeGains` 在 `maxReleaseSamples` 内平滑渐入，**不得从头重播**。
-6. `cancel` 永久丢弃剩余未播缓存；收尾完成后发送对应 `playback.report`。
-7. 新响应须等旧响应自然播完或收尾结束后接替，**禁止多条响应叠播**。
+```json
+{
+  "type": "error",
+  "request_id": "req_01JFX9K2M8P4Q7R1",
+  "error": {
+    "code": "playback_protocol_error",
+    "type": "stream_error",
+    "message": "播放状态上报或命令回执不符合协议要求或已超时",
+    "param": null,
+    "retryable": false
+  }
+}
+```
+
+> **致命 vs 非致命规则**：致命错误下发 `error` 后紧跟 `session.closed (reason="error")` 并按标准关闭码关闭连接；非致命错误（`invalid_state`、`response_generation_failed`、`response_audio_failed`、`tool_execution_failed`）保持连接继续后续对话。
+
+| `error.code` | `retryable` | 致命关闭码 | 说明 |
+| :--- | :---: | :---: | :--- |
+| `init_timeout` / `invalid_argument` / `invalid_audio_frame` / `playback_protocol_error` | `false` | `4400` | 初始化超时（10s 未配置）、配置参数非法、音频帧非法或播放回执超时/违规 |
+| `invalid_state` | `false` | 非致命 | 会话配置已锁定后重复发送 `session.configure`，原配置继续生效 |
+| `input_backpressure` / `output_backpressure` / `capacity_exceeded` | `true` | `4429` | 未确认输入帧超 16 帧、客户端消费过慢或并发容量已满 |
+| `speaker_registration_failed` / `upstream_unavailable` / `inference_error` / `internal_error` | `true` | `1011` | 声纹注册失败、上游不可用或服务端内部异常 |
+| `response_generation_failed` / `response_audio_failed` / `tool_execution_failed` | `true` | 非致命 | 本轮回复生成、语音合成或 MCP 工具调用失败，保持连接继续下一轮 |
+
+*(补充上限：普通上行文本帧最大 `131,072 B` [128 KiB]，`session.configure` 最大 `1,411,072 B`，单次会话默认最长 `3,600,000 ms` [60 分钟]。)*
 
 ---
 
-## 7. 系统限制与核心错误码
+## 5. 快速接入代码示例
 
-- **普通文本消息上限**：`131072` 字节（128 KiB）
-- **`session.configure` 消息上限**：`1411072` 字节
-- **最大未确认输入帧**：`16` 帧
-- **单次会话默认时长上限**：`3600000` ms（60 分钟）
-- **核心错误码**：
-  `INVALID_ARGUMENT`、`INVALID_STATE`、`INVALID_AUDIO_FRAME`、`INPUT_BACKPRESSURE`、`PLAYBACK_PROTOCOL_ERROR`、`INIT_TIMEOUT`、`SPEAKER_REGISTRATION_FAILED`、`RESPONSE_GENERATION_FAILED`、`RESPONSE_AUDIO_FAILED`、`TOOL_EXECUTION_FAILED`、`UPSTREAM_UNAVAILABLE`、`CAPACITY_EXCEEDED`、`INTERNAL_ERROR`。
-
----
-
-## 8. 快速接入代码示例
-
-### 8.1 cURL / `websocat`
+### 5.1 cURL / `websocat`
 
 ```bash
-# Taiyi Live Flash（如需高阶推理将 model 改为 taiyi-live-pro）
+# Taiyi Live Flash（如需高阶复杂推理将 model 改为 taiyi-live-pro）
 websocat "wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash" \
   -H "Authorization: Bearer sk-zv-live-YOUR_API_KEY"
 ```
 
-### 8.2 Python（服务端直连 `websockets`）
+### 5.2 Python（服务端直连 `websockets`）
 
 ```python
 import asyncio
@@ -298,13 +213,12 @@ HEADERS = {"Authorization": f"Bearer {API_KEY}"}
 
 
 async def main():
-    # model 可选 "taiyi-live-flash" 或 "taiyi-live-pro"
+    # model 支持 "taiyi-live-flash" 或 "taiyi-live-pro"
     uri = "wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash"
     async with websockets.connect(uri, additional_headers=HEADERS, max_size=2 * 1024 * 1024) as ws:
         created = json.loads(await ws.recv())
         print("created:", created["sessionId"])
 
-        # 收到 session.created 后 10 秒内发送 session.configure
         await ws.send(json.dumps({
             "eventId": "c_cfg_1",
             "type": "session.configure",
@@ -321,7 +235,6 @@ async def main():
             "backchannel": {"mode": "low"},
         }))
 
-        # 16kHz 下每 160ms 单轨 2560 采样（5120B）；8kHz 下每 160ms 单轨 1280 采样（2560B）
         silence_16k_b64 = base64.b64encode(bytes(5120)).decode("ascii")
         frame_seq = 0
         resp_samples = {}
@@ -377,7 +290,6 @@ async def main():
                     break
 
             elif evt_type == "playback.command":
-                # 收到 pause / resume / cancel 命令须在 2 秒内关联 commandId 回执 playback.report
                 op = evt["operation"]
                 mapped = "paused" if op == "pause" else ("playing" if op == "resume" else "cancelled")
                 await ws.send(json.dumps({
@@ -391,8 +303,11 @@ async def main():
                     "playedSamples": resp_samples.get(evt["responseId"], 0),
                 }))
 
+            elif evt_type == "opening.uninterruptible":
+                print("opening protected:", evt.get("playedRatio"), evt.get("interruptibleRatio"))
+
             elif evt_type in ("session.hangup", "error"):
-                print(evt_type, evt)
+                print(evt_type, evt.get("request_id"), evt)
                 break
 
 
@@ -400,7 +315,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-### 8.3 JavaScript（浏览器端 60s 短期令牌接入）
+### 5.3 JavaScript（浏览器端 60s 短期令牌接入）
 
 ```javascript
 // 浏览器端请先通过业务后端换取 60s 短期令牌 ek_xxx，严禁在前端硬编码永久 API Key
@@ -417,8 +332,8 @@ ws.onmessage = (event) => {
   if (msg.type === 'session.created') {
     emit('session.configure', {
       protocol: 'realtime-voice-v1',
-      mode: 'standard', // 'standard' | 'native_audio'
-      sample_rate: 16000, // 8000 | 16000
+      mode: 'standard',
+      sample_rate: 16000,
       userTranscript: true,
       userNoResponseTimeoutMs: 5000,
       openingText: '您好，请问有什么可以帮您？',
@@ -431,7 +346,6 @@ ws.onmessage = (event) => {
   } else if (msg.type === 'session.ready') {
     const samplesPerFrame = msg.sample_rate === 16000 ? 2560 : 1280;
     const silenceB64 = btoa(String.fromCharCode(...new Uint8Array(samplesPerFrame * 2)));
-    // 通话期间每 160ms 连续发送双轨 audio.input（结合 audio.input.ack 控制未确认帧 <= 16）
     emit('audio.input', {
       frameSeq,
       startSample: frameSeq * samplesPerFrame,
@@ -451,6 +365,10 @@ ws.onmessage = (event) => {
       frameSeq: frameSeq - 1,
       playedSamples: 0,
     });
+  } else if (msg.type === 'opening.uninterruptible') {
+    console.log('opening protected:', msg.playedRatio, msg.interruptibleRatio);
+  } else if (msg.type === 'error') {
+    console.error('realtime error:', msg.error, 'request_id:', msg.request_id);
   } else if (msg.type === 'session.hangup') {
     console.log('server hangup:', msg.reason, msg.turnId, msg.responseId);
   }

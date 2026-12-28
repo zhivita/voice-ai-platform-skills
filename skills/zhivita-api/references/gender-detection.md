@@ -1,109 +1,41 @@
 # 音频性别识别接口规范 (`taiyi-gender-detect` / v1)
 
-音频性别识别接口根据音频中指定时间片段的声音特征返回说话人性别标签（`male` / `female` / `unknown`）及极性分数 `score`。支持直接上传音频 Base64（WAV / MP3 / 裸 PCM）或引用 HTTP(S) / OSS `file_url`。
+## 1. 接口地址与鉴权（Gender Recognition / `taiyi-gender-detect`）
 
-- **请求地址**：`POST https://platform.zhivita.com/v1/gender`
-- **请求头**：`Authorization: Bearer <YOUR_API_KEY>`、`Content-Type: application/json`
-- **标准定价**：**¥5.000 / 千次**（单次 ¥0.005）
+根据语音片段的声音特征识别男声或女声，返回分类标签 `gender` 和置信度 `confidence`。每次请求识别一个片段。
+
+```http
+POST https://platform.zhivita.com/v1/gender
+Authorization: Bearer <YOUR_API_KEY>
+Content-Type: application/json
+```
+
+将 API Key 保存到环境变量 `ZHIVITA_API_KEY`。平台会生成 `request_id`（支持通过请求头 `X-Request-Id` 透传），排查问题时请保留该值。
 
 ---
 
-## 1. 请求参数与互斥来源约束
+## 2. 调用示例（来源互斥三选一）
 
-> [!IMPORTANT]
-> **音频来源三选一互斥**：`file_url`、`audio_base64`、`data` **必须且只能传其中一个**。未使用的字段请**直接省略，切勿传 `null` 或空字符串**。
+每次请求**必须且只能**传 `audio_base64`、`data` 或 `file_url` 中的一项（`data` 是 `audio_base64` 的别名，未使用的字段请直接省略，不要传 `null`）。
 
-| 字段 | 类型 | 必填 | 默认值与约束说明 |
-| :--- | :--- | :--- | :--- |
-| `audio_base64` / `data` | string | 三选一 | 音频文件的标准 Base64 字符串（**禁止带 `data:audio/...;base64,` 前缀与换行符**），解码前 Base64 字符串最大 **`8 MiB`** |
-| `file_url` | string | 三选一 | 完整 HTTP(S) URL，最长 `8192` 字符，**不允许携带端口号、用户信息（userinfo）或 `#fragment`** |
-| `audio_format` | string | 否 | 默认 `"auto"`，可选 `"auto"` / `"wav"` / `"mp3"` / `"pcm"` / `"pcm_s16le"`；**直传裸 PCM 时必填 `"pcm"` 或 `"pcm_s16le"`** |
-| `sample_rate` | integer | 否 | 裸 PCM 默认 `8000`，可选 `8000` / `16000` / `24000` / `32000` / `48000`；上传 WAV / MP3 时建议省略 |
-| `start_offset` | integer | 否 | 裁剪起点毫秒（含），默认 `0` |
-| `end_offset` | integer | 否 | 裁剪终点毫秒（不含），默认至音频末尾；**填绝对时间点而非持续时长**，必须满足 `end_offset > start_offset` |
+### 2.1 WAV 或 MP3 文件
 
-### 音频处理说明
+将 `sample.wav` 放在当前目录。使用 MP3 时替换为对应文件名即可。
 
-- 模型最多截取并使用所选片段开头的 **10 秒**音频。
-- 双声道音频默认取**左声道**；通话双轨录音建议调用前先提取目标说话人单声道音轨，或通过 `start_offset` / `end_offset` 定位到目标说话人独白片段。
-
----
-
-## 2. 三种调用载荷格式
-
-### 方式 A：Base64 直传 WAV 或 MP3（推荐）
-
-```json
-{
-  "audio_base64": "<STANDARD_BASE64_WAV_OR_MP3>",
-  "start_offset": 0,
-  "end_offset": 3000
-}
-```
-
-### 方式 B：Base64 直传裸 PCM16LE
-
-```json
-{
-  "audio_base64": "<STANDARD_BASE64_PCM16LE>",
-  "audio_format": "pcm",
-  "sample_rate": 8000,
-  "start_offset": 0,
-  "end_offset": 2000
-}
-```
-
-### 方式 C：音频 HTTP(S) / OSS URL 引用
-
-```json
-{
-  "file_url": "https://your-bucket.oss-cn-hangzhou.aliyuncs.com/path/sample.wav",
-  "start_offset": 1000,
-  "end_offset": 2000
-}
-```
-
----
-
-## 3. 响应格式、`score` 语义与计费矩阵
-
-```json
-{
-  "gender": "female",
-  "score": 0.012,
-  "request_id": "req_8f3c2d1e6b4a4f92"
-}
-```
-
-> [!WARNING]
-> **`score` 极性语义防坑**：`score` 范围 `0 ~ 1`（有效片段不足 `100ms` 时为 `-1`），**越接近 `0` 越偏向 `female`，越接近 `1` 越偏向 `male`**！请直接使用 `gender` 字段作为分类判定标签，**切勿将 `score` 误解为男女两类共用的分类置信度**（例如 `female` 高确定性时 `score` 接近 `0.0` 而非 `1.0`）。
-
-| HTTP 状态码 | 响应示例 | 含义说明 | 是否计费 |
-| :--- | :--- | :--- | :--- |
-| `200` | `{"gender":"male","score":1.0,"request_id":"..."}` | 识别成功（`male` 或 `female`） | **按 1 次计费** |
-| `200` | `{"gender":"unknown","score":-1,"request_id":"..."}` | 有效片段不足 `100ms`，已触发服务处理 | **按 1 次计费** |
-| `200` | `{"error":"音频文件不存在","request_id":"..."}` | `file_url` 音频对象缺失 | 不计费 |
-| `400 / 403 / 413 / 5xx` | `{"msg":"...","request_id":"..."}` | 参数校验失败、权限受限、包体超限或服务异常 | 不计费 |
-
----
-
-## 4. 多语言接入代码示例
-
-### 4.1 cURL
+#### cURL
 
 ```bash
-# 本地 WAV / MP3 文件 Base64 直传
-python3 - <<'PYTHON' | curl -sS "https://platform.zhivita.com/v1/gender" \
-  -H "Authorization: Bearer ${ZHIVITA_API_KEY}" \
-  -H "Content-Type: application/json" --data-binary @-
-import base64, json
-from pathlib import Path
-raw = Path("sample.wav").read_bytes()
-print(json.dumps({"audio_base64": base64.b64encode(raw).decode("ascii")}))
-PYTHON
+# Bash · 需要 jq 和 curl
+set -o pipefail
+base64 < sample.wav | tr -d '\r\n' |
+  jq -Rs '{audio_base64: .}' |
+  curl -sS "https://platform.zhivita.com/v1/gender" \
+    -H "Authorization: Bearer $ZHIVITA_API_KEY" \
+    -H "Content-Type: application/json" \
+    --data-binary @-
 ```
 
-### 4.2 Python
+#### Python
 
 ```python
 import base64
@@ -111,42 +43,205 @@ import os
 from pathlib import Path
 import requests
 
-audio_b64 = base64.b64encode(Path("sample.wav").read_bytes()).decode("ascii")
-resp = requests.post(
+audio = Path("sample.wav").read_bytes()
+payload = {
+    "audio_base64": base64.b64encode(audio).decode("ascii"),
+}
+
+response = requests.post(
     "https://platform.zhivita.com/v1/gender",
-    headers={
-        "Authorization": f"Bearer {os.environ['ZHIVITA_API_KEY']}",
-        "Content-Type": "application/json",
-    },
-    json={
-        "audio_base64": audio_b64,
-        "start_offset": 0,
-        "end_offset": 3000,
-    },
-    timeout=15,
+    headers={"Authorization": f"Bearer {os.environ['ZHIVITA_API_KEY']}"},
+    json=payload,
+    timeout=30,
 )
-resp.raise_for_status()
-data = resp.json()
-if "error" in data:
-    raise RuntimeError(f"Audio missing: {data}")
-print("gender:", data["gender"], "polarity_score:", data["score"], "request_id:", data.get("request_id"))
+response.raise_for_status()
+data = response.json()
+print("gender:", data["gender"], "confidence:", data["confidence"], "request_id:", data["request_id"])
 ```
 
-### 4.3 JavaScript (`fetch`)
+#### Node.js
 
 ```javascript
-const res = await fetch('https://platform.zhivita.com/v1/gender', {
-  method: 'POST',
+// Node.js 18+ · 保存为 gender.mjs，执行 node gender.mjs
+import { readFile } from "node:fs/promises";
+
+const payload = {
+  audio_base64: (await readFile("sample.wav")).toString("base64"),
+};
+
+const response = await fetch("https://platform.zhivita.com/v1/gender", {
+  method: "POST",
   headers: {
     Authorization: `Bearer ${process.env.ZHIVITA_API_KEY}`,
-    'Content-Type': 'application/json',
+    "Content-Type": "application/json",
   },
-  body: JSON.stringify({
-    audio_base64: '<STANDARD_BASE64_WAV_OR_MP3>',
-    start_offset: 0,
-    end_offset: 3000,
-  }),
+  body: JSON.stringify(payload),
+  signal: AbortSignal.timeout(30000),
 });
-const data = await res.json();
-console.log('gender:', data.gender, 'polarity_score:', data.score, 'request_id:', data.request_id);
+console.log(response.status, await response.json());
 ```
+
+### 2.2 裸 PCM 音频
+
+准备 `sample.pcm`，格式为 8 kHz 单声道、16 位有符号小端 PCM。示例截取前 2 秒，请按实际音频设置采样率。
+
+#### cURL
+
+```bash
+set -o pipefail
+base64 < sample.pcm | tr -d '\r\n' |
+  jq -Rs '{
+    audio_base64: ., audio_format: "pcm", sample_rate: 8000,
+    start_offset: 0, end_offset: 2000
+  }' |
+  curl -sS "https://platform.zhivita.com/v1/gender" \
+    -H "Authorization: Bearer $ZHIVITA_API_KEY" \
+    -H "Content-Type: application/json" \
+    --data-binary @-
+```
+
+#### Python
+
+```python
+import base64
+import os
+from pathlib import Path
+import requests
+
+audio = Path("sample.pcm").read_bytes()
+payload = {
+    "audio_base64": base64.b64encode(audio).decode("ascii"),
+    "audio_format": "pcm",
+    "sample_rate": 8000,
+    "start_offset": 0,
+    "end_offset": 2000,
+}
+
+response = requests.post(
+    "https://platform.zhivita.com/v1/gender",
+    headers={"Authorization": f"Bearer {os.environ['ZHIVITA_API_KEY']}"},
+    json=payload,
+    timeout=30,
+)
+print(response.status_code, response.json())
+```
+
+### 2.3 音频公网 URL
+
+将可直接下载的公网音频链接保存到环境变量 `AUDIO_URL`（示例截取第 1 秒至第 2 秒）：
+
+```python
+import os
+import requests
+
+payload = {
+    "file_url": os.environ["AUDIO_URL"],
+    "start_offset": 1000,
+    "end_offset": 2000,
+}
+
+response = requests.post(
+    "https://platform.zhivita.com/v1/gender",
+    headers={"Authorization": f"Bearer {os.environ['ZHIVITA_API_KEY']}"},
+    json=payload,
+    timeout=30,
+)
+print(response.status_code, response.json())
+```
+
+> [!NOTE]
+> 私有 OSS 对象可使用短期签名 URL，签名有效期需覆盖下载过程；也可直接上传 Base64。平台会检查域名解析结果和每次重定向的目标地址，禁止访问私网、环回、链路本地及云元数据地址。
+
+---
+
+## 3. 请求参数与限制
+
+| 字段 | 类型 | 要求与默认值 |
+| :--- | :--- | :--- |
+| `audio_base64` / `data` | string | 标准 Base64，不带空格、换行或 `data:audio/...;base64,` 前缀。**解码后最多 `8 MiB`（`8,388,608` 字节）** |
+| `file_url` | string | 最长 `8192` 字符。仅支持公网 HTTP（80）或 HTTPS（443），建议省略端口。不能包含用户信息或 URL 片段。最多跟随 3 次重定向，下载内容最多 `8 MiB` |
+| `audio_format` | string | 默认 `"auto"`（自动识别 WAV、MP3），也可指定 `"wav"` 或 `"mp3"`；**裸 PCM 必须显式指定 `"pcm"` 或 `"pcm_s16le"`** |
+| `sample_rate` | integer | 裸 PCM 默认 `8000` Hz，可选 `8000`、`16000`、`24000`、`32000`、`48000`。WAV 和 MP3 按文件头读取，建议省略 |
+| `start_offset` | integer | 起点毫秒，包含该时刻，默认 `0` |
+| `end_offset` | integer | 终点毫秒，不包含该时刻，默认到文件末尾。**填写从文件开头算起的绝对时间点，必须大于 `start_offset`** |
+
+- **时长**：按实际截取后的音频计算，**至少需要 `100` 毫秒**（不足 100ms 返回 `HTTP 400 audio_too_short`）；模型最多使用所选片段开头的 **`10` 秒**。
+- **声道**：WAV 和 MP3 支持单声道、双声道。双声道**只取左声道**；如果目标说话人在右声道，请先提取该声道。
+- **大小**：设置起止时间不会减少上传或下载量，文件超过 `8 MiB` 时请先在本地裁剪后再提交。
+
+> [!TIP]
+> 建议选取目标说话人清晰、连续的语音，避开静音、回铃音和多人重叠说话。
+
+---
+
+## 4. 成功响应与计费规则
+
+### 4.1 识别成功（`HTTP 200`）
+
+使用 `gender` 判断类别。**`confidence` 表示模型对该返回类别的置信度（已替代旧版 `score`）**：
+
+```json
+{
+  "request_id": "req_8f3c2d1e6b4a4f92",
+  "gender": "female",
+  "confidence": 0.988
+}
+```
+
+| 字段 | 类型 | 说明 |
+| :--- | :--- | :--- |
+| `request_id` | string | 平台生成的请求标识，排查问题时请提供该值 |
+| `gender` | string | `"male"` 表示男声，`"female"` 表示女声，`"unknown"` 表示无法判别 |
+| `confidence` | number 或 `null` | 模型对返回类别的置信度：**男声和女声均在 `0.5` 至 `1.0` 之间，数值越高表示模型对该类别越有把握**；无法判别（`unknown`）时为 `null` |
+
+### 4.2 无法判别（`HTTP 200`）
+
+当片段达到最低时长（`>= 100ms`），但模型无法判别时（例如输入为全零静音）：
+
+```json
+{
+  "request_id": "req_6f93f1358e4a4a15",
+  "gender": "unknown",
+  "confidence": null
+}
+```
+
+### 4.3 计费规则
+
+**价格为 `¥5.000 / 千次`（单次 `¥0.005`）。**
+
+| HTTP 状态 | 结果 | 计费 |
+| :---: | :--- | :--- |
+| `200` | `male` 或 `female` | **1 次** |
+| `200` | `unknown`（`confidence` 为 `null`） | **1 次** |
+| `400` | 片段不足 100 毫秒（`audio_too_short`）或请求参数非法 | 不计费 |
+| `422` | 音频不存在、无法下载或解码失败 | 不计费 |
+| 其他 `4xx` / `5xx` | 请求失败 | 不计费 |
+
+---
+
+## 5. 错误响应与处理
+
+```json
+{
+  "request_id": "req_01JFX9K2M8P4Q7R1",
+  "error": {
+    "code": "audio_url_not_found",
+    "type": "invalid_request_error",
+    "message": "无法获取音频资源（上游返回 HTTP 404）",
+    "param": "file_url",
+    "retryable": false
+  }
+}
+```
+
+| HTTP | `error.code` | `retryable` | 处理建议 |
+| :---: | :--- | :---: | :--- |
+| `400` | `missing_required_parameter` | `false` | 补充一种音频来源（`audio_base64` / `data` / `file_url`） |
+| `400` | `invalid_parameter_value` | `false` | 检查来源是否互斥，以及音频格式、采样率、起止时间和文件大小 |
+| `400` | `audio_too_short` | `false` | 检查起点是否接近文件末尾，确保实际截取的片段至少有 `100` 毫秒 |
+| `422` | `audio_url_not_found` | `false` | 检查音频对象是否存在及 URL 路径是否正确 |
+| `422` | `audio_url_unreachable` | `false` | 检查公网可达性、签名有效期、下载权限和重定向目标，或改用 Base64 |
+| `422` | `audio_decode_failed` | `false` | 检查 Base64 编码、文件完整性和 `audio_format` 是否与实际格式一致 |
+| `500` | `inference_error` | `true` | 保留 `request_id`，退避重试 |
+| `503` | `engine_overloaded` | `true` | 降低并发，等待后退避重试 |

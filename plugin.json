@@ -1,13 +1,13 @@
 {
   "name": "zhivita",
   "displayName": "ZhiVita AI Platform",
-  "version": "0.1.0",
-  "description": "Official developer skills and API documentation for ZhiVita AI Open Platform (platform.zhivita.com): Taiyi Live real-time full-duplex voice, Turn Control (TCM), streaming ASR, streaming TTS & voice cloning, Taiyi Jev (System One) decisions, speaker gender recognition, and voice assistant detection.",
+  "version": "0.2.0",
+  "description": "Official developer skills and API documentation for ZhiVita AI Open Platform (platform.zhivita.com): Taiyi Live real-time full-duplex voice, Full-Duplex Turn Control (FDTC), streaming ASR, streaming TTS & voice cloning, Taiyi Jev (System One, taiyi-jev-pro) 0-Decode decisions, speaker gender recognition, and voice assistant detection.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "接入 ZhiVita Taiyi Live (taiyi-live-flash) 实现 16kHz 全双工实时语音对话客户端",
-    "使用 ZhiVita Taiyi Jev (/v1/systemone) 并行识别客户多标签意图与购买意向评分",
-    "编写 Python 脚本调用 ZhiVita 流式 ASR 与流式 TTS WebSocket 接口并处理实时打断"
+    "使用 ZhiVita Taiyi Jev (taiyi-jev-pro, /v1/systemone) 并行识别多标签意图、NOTA 槽位与意向评分",
+    "基于 ZhiVita FDTC (/v1/tcm/listen) 与流式 TTS (/v1/audio/tts/stream) 实现支持实时打断的语音管线"
   ],
   "author": {
     "name": "Yiwise · ZhiVita Platform",

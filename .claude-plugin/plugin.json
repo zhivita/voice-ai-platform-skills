@@ -1,10 +1,10 @@
 {
   "name": "zhivita-paas-skills",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Developer skills and full HTTP/WebSocket API specifications for ZhiVita AI Open Platform (platform.zhivita.com).",
   "author": {
     "name": "Yiwise · ZhiVita Platform",
-    "email": "support@zhivita.com",
+    "email": "platform@zhivita.com",
     "url": "https://platform.zhivita.com"
   },
   "homepage": "https://platform.zhivita.com/docs",
@@ -13,7 +13,8 @@
   "keywords": [
     "zhivita",
     "taiyi-live",
-    "taiyi-jev",
+    "taiyi-jev-pro",
+    "fdtc",
     "voice-ai",
     "full-duplex",
     "asr",
