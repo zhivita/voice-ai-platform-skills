@@ -10,10 +10,10 @@
 
 ### 一键复制给 AI 编程助手（推荐新手起步）
 
-直接复制以下提示词发送给 Claude Code、Cursor、Codex 或 Antigravity，AI 将自动安装本 Skill、引导创建配置 API Key 并带你在本地跑通第一次真实调用：
+直接复制以下提示词发送给 Claude Code、Cursor、Codex、WorkBuddy 或 Antigravity，AI 将在当前项目内安装本 Skill（避免全局目录沙箱拦截）、用文字指引配置 API Key 并带你在本地跑通第一次最小调用：
 
 ```text
-请执行 npx -y skills add zhivita/zhivita-paas-skills -g -y（https://github.com/zhivita/zhivita-paas-skills）安装 ZhiVita 开放平台官方 Skill。读取技能规范后，请先引导我在控制台（https://platform.zhivita.com/api-keys）创建并在本地配置好 API Key，再询问我想体验的能力，带我跑通一次最小可运行调用。
+请执行 npx -y skills add zhivita/zhivita-paas-skills -y（https://github.com/zhivita/zhivita-paas-skills）在当前项目安装 ZhiVita 开放平台官方 Skill。读取规范后，若本地尚未配置 ZHIVITA_API_KEY，请仅用文字指引我自行前往控制台（https://platform.zhivita.com/api-keys）创建并填入本地环境变量或 .env（无需自动操作我的浏览器，也无需我把密钥发到对话中），随后询问我想体验的接口并带我跑通一次最小调用。
 ```
 
 ### 方式一：通过 `skills` CLI 命令行安装
@@ -21,11 +21,11 @@
 支持自动识别并安装到 Claude Code、Cursor、Codex、Antigravity、Windsurf、Cline、GitHub Copilot、OpenCode 等主流 Agent：
 
 ```bash
-# 全局安装（推荐，对本机所有项目生效，不污染当前 Git 仓库）
-npx -y skills add zhivita/zhivita-paas-skills -g -y
+# 安装到当前项目（推荐在开启工作区文件沙箱的 Agent 中使用，写入项目 .agents/skills/）
+npx -y skills add zhivita/zhivita-paas-skills -y
 
-# 或仅安装到当前项目（写入项目根目录 .agents/skills/）
-npx skills add zhivita/zhivita-paas-skills
+# 或在终端手动全局安装（对本机所有项目生效）
+npx -y skills add zhivita/zhivita-paas-skills -g -y
 ```
 
 ### 方式二：Claude Code Plugin 安装
@@ -138,7 +138,7 @@ zhivita-paas-skills/
 
 ## Roadmap
 
-- [x] **Phase 1 (`v0.1.0` ~ `v0.2.2`)**：全量开放平台 HTTP & WebSocket 接口协议文档、首次接入引导 SOP、统一 `snake_case` 响应与错误信封规范、防坑约束与多语言生产级接入示例 Skills
+- [x] **Phase 1 (`v0.1.0` ~ `v0.2.3`)**：全量开放平台 HTTP & WebSocket 接口协议文档、首次接入引导 SOP、统一 `snake_case` 响应与错误信封规范、防坑约束与多语言生产级接入示例 Skills
 - [ ] **Phase 2**：官方开放平台开发者 CLI 工具与对应操作 Skills
 - [ ] **Phase 3**：官方 ZhiVita MCP Server 集成
 

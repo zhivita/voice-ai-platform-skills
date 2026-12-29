@@ -24,40 +24,41 @@ description: >-
 
 ---
 
-## 首次接入快速引导 SOP（创建 API Key -> 跑通一次最小调用）
+## 首次接入快速引导流程（创建 API Key -> 跑通一次最小调用）
 
-当用户刚安装本 Skill、询问“怎么开始接入”或要求“带我创建 API Key 并完成一次最小调用”时，请严格按以下三步交互式引导，不要一上来盲目生成大段业务改造代码：
+当用户刚安装本 Skill、询问“怎么开始接入”或希望“完成 API Key 配置并跑通一次最小调用”时，建议按以下三步交互式引导：
 
-1. **第一步：检查并引导创建 / 安全配置 `ZHIVITA_API_KEY`**
-   - 先静默检查当前环境或项目 `.env` 是否已存在非空的 `ZHIVITA_API_KEY`（**严禁在终端或回复中明文回显完整密钥**，仅检查是否存在及前缀是否为 `sk-zv-live-`）。
-   - 若尚未配置，清晰引导用户完成创建：
-     1. 打开控制台密钥页：**`https://platform.zhivita.com/api-keys`**（登录控制台 -> 左侧「调用管理 -> API Key」），点击右上角 **「+ 创建 API Key」**；
-     2. 填写必填项 **「密钥名称」**（如 `Dev-Quickstart`），按需配置可选安全护栏（频率限制 `1 ~ 1,200 次/分` 默认 `120`、过期时间、月度预算上限、IPv4/IPv6 CIDR 白名单），点击 **「立即创建」**；
-     3. 复制生成的 `sk-zv-live-...` 密钥（**提醒用户：密钥明文仅在创建或更换时展示一次**）。
-   - 协助用户将密钥配置到当前终端环境变量（`export ZHIVITA_API_KEY="sk-zv-live-..."`）或项目根目录 `.env` 文件；**若写入 `.env`，必须同步检查并确保 `.env` 已加入 `.gitignore`**，防止密钥提交泄露。
+1. **第一步：文字指引用户自行创建并在本地配置 `ZHIVITA_API_KEY`**
+   - **操作边界（重要）**：
+     - **不要调用浏览器自动化、桌面控制（Computer Use / `cua`）或系统命令去打开或操作用户的浏览器**：只需在对话中用文字给出控制台链接与步骤，由用户本人在自己的浏览器中完成创建。
+     - **密钥明文不过对话框、不回显**：不要要求用户将 `sk-zv-live-...` 密钥粘贴到聊天窗口中，也不要读取、解析或打印用户本地 `.env` 中的密钥明文。
+   - 若用户尚未配置 `ZHIVITA_API_KEY`，可先在项目目录准备不含真实密钥的 `.env.example`（或带空占位 `ZHIVITA_API_KEY=` 的 `.env`，并确认 `.env` 已加入 `.gitignore`），再用文字提示用户按以下步骤自行创建并填入：
+     1. 在浏览器访问控制台密钥管理页：`https://platform.zhivita.com/api-keys`，点击右上角 **「+ 创建 API Key」**；
+     2. 填写 **「密钥名称」**（可选设置频率限制 `1 ~ 1,200 次/分` 默认 `120`、过期时间、月度预算上限或 IP/CIDR 白名单），点击 **「立即创建」**；
+     3. 复制生成的 `sk-zv-live-...` 密钥（明文仅展示一次），自行填入本地 `.env` 或在终端执行 `export ZHIVITA_API_KEY="sk-zv-live-..."`，完成后告知即可。
 
-2. **第二步：0 成本快速验活密钥连通性**
-   - 密钥就绪后，可先用无需扣费的音色目录查询接口秒级验证鉴权、网络与 IP 白名单是否打通（返回 HTTP `200`、内置音色列表及顶层 `request_id` 即代表鉴权通过）：
+2. **第二步：0 成本快速验证连通性**
+   - 用户确认已在终端导出 `ZHIVITA_API_KEY` 环境变量后，可先调用免费的音色列表查询接口验证 Bearer 鉴权与网络连通性（返回 HTTP `200`、可用音色列表及顶层 `request_id` 即代表连通，不消耗账户余额）：
      ```bash
-     curl -sS -w "\nHTTP_STATUS:%{http_code}\n" "https://platform.zhivita.com/v1/audio/tts/voices" \
+     curl -sS "https://platform.zhivita.com/v1/audio/tts/voices" \
        -H "Authorization: Bearer ${ZHIVITA_API_KEY}"
      ```
 
 3. **第三步：询问目标能力并跑通一次最小可运行调用（Hello World）**
-   - 若用户尚未指定接口，简短列出可立即体验的最小调用选项供用户选择（选定后**先读取对应 `references/*.md`** 再结合用户项目语言生成并运行最小验证脚本）：
-     - **太一决策模型（`POST /v1/systemone`，无需本地音频文件，约 ¥0.0001）**：发送一段客服对话文本，体验 `taiyi-jev-pro` 40–60ms 输出校准概率与 NOTA 判别；
+   - 若用户尚未指定接口（或当前为空目录、尚未安装语言 SDK 依赖），优先推荐零外部依赖的 `curl` 最小调用，或提供以下能力供用户选择（选定后**先查阅下方路由表对应的 `references/*.md`** 再生成并运行最小示例）：
+     - **太一决策模型（`POST /v1/systemone`，零音频依赖，直接用 `curl` 即可体验，单次约 ¥0.0001）**：发送一段客服对话文本，查看 `taiyi-jev-pro` 40–60ms 返回的校准概率与 NOTA 判别结果；
      - **实时流式语音合成（`WSS /v1/audio/tts/stream`，无需本地麦克风）**：流式合成一句欢迎语并保存为本地 `tts_output.wav` 试听；
-     - **全双工实时语音 / 话轮控制 / 流式 ASR（`WSS /v1/realtime`、`/v1/tcm/listen`、`/v1/audio/asr/stream`）**：建立双协程 WebSocket 会话，验证 `session.ready`（接收开场白音频）或推送本地测试音频帧获取实时 `TurnInfo` 转写；
+     - **全双工实时语音 / 话轮控制 / 流式 ASR（`WSS /v1/realtime`、`/v1/tcm/listen`、`/v1/audio/asr/stream`）**：建立双协程 WebSocket 会话，验证 `session.ready`（接收开场白音频）或推送测试音频帧获取实时 `TurnInfo` 转写；
      - **外呼辅助判别（`POST /v1/voice-assistant/classification` 或 `POST /v1/gender`）**：用两轮对话文本识别真人/AI 语音助手，或传入短音频测试男女声识别。
-   - 最小调用跑通并打印出真实响应与 `request_id` 后，再询问用户是否需要正式集成到当前业务代码中。
+   - 最小调用跑通并确认返回 `request_id` 后，再询问用户是否需要结合当前项目代码做正式业务集成。
 
 ---
 
-## 核心防坑规则（Critical Rules — 必须始终遵守）
+## 核心接口规范与防坑要点
 
 1. **统一服务端 Bearer 鉴权、前端后端中转与 `X-Request-Id` 追踪**：
    - **服务端鉴权**：所有 `/v1/*` HTTP 与 WebSocket 接口统一在请求头或 WebSocket Upgrade 握手头中携带 `Authorization: Bearer sk-zv-live-YOUR_API_KEY`（推荐读取环境变量 `ZHIVITA_API_KEY`），严禁将 API Key 放入 URL Query 参数。
-   - **前端 / 小程序 / 移动端接入**：**严禁**在浏览器前端、小程序或移动端代码中硬编码或暴露 API Key。**开放平台当前未对外开放前端短期令牌换取接口**（控制台 Playground 内部令牌不对外提供），所有客户端音频/请求必须通过**您的业务后端统一中转或 WebSocket 代理**调用，切勿凭空编造 `/v1/ephemeral-token` 或 `/v1/realtime/sessions` 等换票接口！
+   - **前端 / 小程序 / 移动端接入**：请勿在浏览器前端、小程序或移动端代码中硬编码或暴露 API Key。**开放平台当前未对外提供前端直连短期令牌换取接口**，所有客户端音频/请求请统一通过**您的业务后端中转或 WebSocket 代理**调用，请勿凭空编造 `/v1/ephemeral-token` 或 `/v1/realtime/sessions` 等换票接口。
    - **全链路追踪（`X-Request-Id`）**：可选在请求头/握手头传入 `X-Request-Id`（1–64 位字母、数字及 `.`、`_`、`-`，缺省自动生成 `req_...`），平台在响应头 `X-Request-Id` 及所有错误响应与支持追踪的 HTTP JSON / WebSocket 文本帧顶层 `request_id` 中原样透传。
 
 2. **统一扁平响应、嵌套 `error` 信封与 `Taiyi Live` 命名特例（重大规范）**：

@@ -1,6 +1,6 @@
 {
   "name": "zhivita-paas-skills",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Developer skills and full HTTP/WebSocket API specifications for ZhiVita AI Open Platform (platform.zhivita.com).",
   "author": {
     "name": "Yiwise · ZhiVita Platform",

@@ -1,7 +1,7 @@
 {
   "name": "zhivita-paas-skills",
   "displayName": "ZhiVita AI Platform",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Official developer skills and API documentation for ZhiVita AI Open Platform (platform.zhivita.com): Taiyi Live real-time full-duplex voice, Full-Duplex Turn Control (FDTC), streaming ASR, streaming TTS & voice cloning, Taiyi Jev (System One, taiyi-jev-pro) 0-Decode decisions, speaker gender recognition, and voice assistant detection.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
