@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Official AI coding agent skills for ZhiVita AI Open Platform (platform.zhivita.com)",
-    "version": "0.2.0"
+    "version": "0.2.1"
   },
   "plugins": [
     {
       "name": "zhivita-paas-skills",
       "source": "./",
       "description": "ZhiVita PaaS HTTP & WebSocket API reference skills (Taiyi Live, FDTC, ASR, TTS & Voice Cloning, Taiyi Jev System One, Gender Detection, Voice Assistant Detection).",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "homepage": "https://platform.zhivita.com/docs",
       "repository": "https://github.com/zhivita/zhivita-paas-skills",
       "license": "MIT"

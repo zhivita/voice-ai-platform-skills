@@ -4,9 +4,8 @@
 
 **ZhiVita ASR 实时语音识别服务（`asr-v1`）** 通过全双工 WebSocket 提供低延迟实时流式转写、目标说话人定向声纹锁定、多方言识别、业务热词及对话上下文注入能力。
 
-- **服务端 WebSocket 地址**：`wss://platform.zhivita.com/v1/audio/asr/stream`（支持零 Query 直连，或 `?model=taiyi-asr`；携带其他查询参数握手直接返回 `400 invalid_parameter_value`）
-- **浏览器端 WebSocket 地址**：`wss://platform.zhivita.com/v1/audio/asr/stream?model=taiyi-asr&token=ek_YOUR_EPHEMERAL_TOKEN`（60s 短期令牌）
-- **身份鉴权与追踪**：服务端握手请求头携带 `Authorization: Bearer <api_key>`，可选传入 `X-Request-Id`（响应头及所有下行帧顶层 `request_id` 原样透传）
+- **WebSocket 地址**：`wss://platform.zhivita.com/v1/audio/asr/stream`（支持零 Query 直连，或 `?model=taiyi-asr`；携带其他查询参数握手直接返回 `400 invalid_parameter_value`）
+- **身份鉴权与追踪**：服务端握手请求头携带 `Authorization: Bearer <api_key>`，可选传入 `X-Request-Id`（响应头及所有下行帧顶层 `request_id` 原样透传）；前端网页/小程序/移动端严禁硬编码 API Key，请通过业务后端代理转发
 - **单帧消息上限**：支持单条文本/二进制帧最大 **`16 MiB`**（`16,777,216` 字节）
 - **计费口径**：定价 **`¥0.015 / 分钟`**，按秒精确结算；**建联成功后不足 5 秒按 5 秒计费，超过 5 秒按有效音频累计向上取整至整秒计费**，仅建联失败或服务端异常不计费；`RegisterSpeaker` 参考音频不计入通话时长。
 
@@ -88,7 +87,7 @@
 }
 ```
 
-- `ContextUpdate`：任意时刻更新 `context_revision`（单调递增）、`keyterms`（最多 100 项，每项 1~64 字）、`context.history` 与 `assistant`；
+- `ContextUpdate`：任意时刻更新 `context_revision`（必填，单调递增整数），以及可选的 `keyterms`（最多 100 项，每项 1~64 字）、`context.history` 与 `assistant`；
 - `ForceEndTurn`：`{"type": "ForceEndTurn"}` 主动立即闭合当前活跃话轮（输出 `event: "EndOfTurn", trigger: "force_end"`）；
 - `CloseStream`：`{"type": "CloseStream"}` 优雅结束识别并等待服务端 `1000` 正常关闭。
 
@@ -164,66 +163,105 @@
 
 ```bash
 websocat "wss://platform.zhivita.com/v1/audio/asr/stream" \
-  -H "Authorization: Bearer sk-zv-live-YOUR_API_KEY"
+  -H "Authorization: Bearer ${ZHIVITA_API_KEY}"
 ```
 
-### 6.2 Python（服务端直连 `websockets`）
+### 6.2 Python（`websockets` 双协程：160ms 节拍发送 + `TurnInfo` 快照覆盖接收）
 
 ```python
 import asyncio
 import json
 import os
+from pathlib import Path
 import websockets
 
 API_KEY = os.environ["ZHIVITA_API_KEY"]
 HEADERS = {"Authorization": f"Bearer {API_KEY}"}
+SAMPLE_RATE = 8000
+FRAME_BYTES = 5120 if SAMPLE_RATE == 16000 else 2560  # 单轨 160ms PCM16LE（若传 user_then_ai 双轨则翻倍）
+
+
+async def stream_pcm_file(ws, pcm_data: bytes):
+    loop = asyncio.get_running_loop()
+    next_tick = loop.time()
+
+    for offset in range(0, len(pcm_data), FRAME_BYTES):
+        chunk = pcm_data[offset : offset + FRAME_BYTES].ljust(FRAME_BYTES, b"\x00")
+        await ws.send(chunk)
+        next_tick += 0.160
+        delay = next_tick - loop.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    # 尾部补发 640ms 静音帧使 VAD 自然触发 EndOfTurn，或直接发送 ForceEndTurn
+    for _ in range(4):
+        await ws.send(bytes(FRAME_BYTES))
+        await asyncio.sleep(0.160)
+    await ws.send(json.dumps({"type": "CloseStream"}))
+
+
+async def recv_turns(ws):
+    turns: dict[int, tuple[int, str]] = {}
+    async for raw in ws:
+        msg = json.loads(raw)
+        if msg.get("type") == "TurnInfo":
+            t_idx, rev = int(msg["turn_index"]), int(msg["revision"])
+            if rev >= turns.get(t_idx, (-1, ""))[0]:
+                turns[t_idx] = (rev, msg.get("transcript", ""))
+                print(f"[{msg['event']}] turn={t_idx} rev={rev} final={msg['final']}: {turns[t_idx][1]}")
+        elif msg.get("type") == "error":
+            raise RuntimeError(msg)
 
 
 async def main():
     uri = "wss://platform.zhivita.com/v1/audio/asr/stream"
-    async with websockets.connect(uri, additional_headers=HEADERS, max_size=16 * 1024 * 1024) as ws:
-        connected = json.loads(await ws.recv())
-        print("Connected:", connected)
+    pcm_bytes = Path("sample_8k_mono.pcm").read_bytes() if Path("sample_8k_mono.pcm").exists() else bytes(FRAME_BYTES * 10)
 
-        # 1. 可选：首帧音频前配置模式（dual_stream / stream_in）、采样率（8000 / 16000）与静音判停（160..1500 ms）
+    async with websockets.connect(uri, additional_headers=HEADERS, max_size=16 * 1024 * 1024) as ws:
+        print("Connected:", json.loads(await ws.recv()))
+
+        # 1. 首帧音频前配置（严格仅允许 mode / sample_rate / end_silence_ms 三字段）
         await ws.send(json.dumps({
             "type": "Configure",
             "mode": "dual_stream",
-            "sample_rate": 8000,
+            "sample_rate": SAMPLE_RATE,
             "end_silence_ms": 640,
         }))
-        print("ConfigureSuccess:", await ws.recv())
+        cfg_ack = json.loads(await ws.recv())
+        if cfg_ack.get("type") == "error":
+            raise RuntimeError(cfg_ack)
+        print("ConfigureSuccess:", cfg_ack)
 
-        # 2. 可选：下发业务热词与对话上下文（context_revision 单调递增）
+        # 2. 可选：下发业务热词与上下文
         await ws.send(json.dumps({
             "type": "ContextUpdate",
             "context_revision": 1,
             "keyterms": ["缙云县", "顺丰速运"],
+            "context": {"history": []},
         }))
 
-        # 3. 每 160ms 发送一帧裸 PCM16LE：8kHz 单轨 2560B / 双轨 5120B；16kHz 单轨 5120B / 双轨 10240B
-        await ws.send(bytes(2560))
-
-        # 4. 可选主动结句与优雅关闭
-        await ws.send(json.dumps({"type": "ForceEndTurn"}))
-        await ws.send(json.dumps({"type": "CloseStream"}))
+        await asyncio.gather(stream_pcm_file(ws, pcm_bytes), recv_turns(ws))
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-### 6.3 JavaScript（浏览器端 60s 短期令牌接入）
+### 6.3 Node.js（服务端接入，`npm install ws`）
 
 ```javascript
-const ws = new WebSocket(
-  'wss://platform.zhivita.com/v1/audio/asr/stream?model=taiyi-asr&token=ek_YOUR_EPHEMERAL_TOKEN'
-);
-ws.binaryType = 'arraybuffer';
-const turns = new Map();
+import WebSocket from 'ws';
 
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
+const ws = new WebSocket('wss://platform.zhivita.com/v1/audio/asr/stream', {
+  headers: { Authorization: `Bearer ${process.env.ZHIVITA_API_KEY}` },
+  maxPayload: 16 * 1024 * 1024,
+});
+
+const turns = new Map();
+let pacerTimer = null;
+
+ws.on('message', (data) => {
+  const msg = JSON.parse(data.toString('utf8'));
   if (msg.type === 'Connected') {
     ws.send(JSON.stringify({
       type: 'Configure',
@@ -232,7 +270,10 @@ ws.onmessage = (event) => {
       end_silence_ms: 640,
     }));
   } else if (msg.type === 'ConfigureSuccess') {
-    ws.send(new Uint8Array(msg.sample_rate === 16000 ? 5120 : 2560));
+    const silenceFrame = Buffer.alloc(msg.sample_rate === 16000 ? 5120 : 2560);
+    pacerTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(silenceFrame);
+    }, 160);
   } else if (msg.type === 'TurnInfo') {
     // 严格按 turn_index + revision 覆盖快照，切勿增量拼接
     const prev = turns.get(msg.turn_index);
@@ -243,7 +284,11 @@ ws.onmessage = (event) => {
   } else if (msg.type === 'error') {
     console.error('ASR error:', msg.error, 'request_id:', msg.request_id);
   }
-};
+});
+
+ws.on('close', () => {
+  if (pacerTimer) clearInterval(pacerTimer);
+});
 ```
 
 ### 6.4 Java 客户端 SDK（`com.yiwise:asr-sdk`）

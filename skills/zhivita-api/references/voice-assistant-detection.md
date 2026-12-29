@@ -2,7 +2,7 @@
 
 ## 1. 接口地址与鉴权
 
-语音助手识别（Voice Assistant Detection，模型广场标识 `taiyi-voice-assistant-detect`，亦称 `taiyi-voicemail-detect`）适用于电话外呼、客户回访等场景。接口根据对话文本和语音，判断待识别方是**真人（`human`）**、**可交互的 AI 语音助手（`voice_assistant`）**，还是**暂时无法确定（`unknown`）**。
+语音助手识别（Voice Assistant Detection，模型广场代码 `taiyi-voice-assistant-detect`，兼容历史标识 `taiyi-voicemail-detect`）适用于电话外呼、客户回访等场景。接口根据对话文本和语音，判断待识别方是**真人（`human`）**、**可交互的 AI 语音助手（`voice_assistant`）**，还是**暂时无法确定（`unknown`）**。
 
 ```http
 POST https://platform.zhivita.com/v1/voice-assistant/classification
@@ -89,9 +89,10 @@ const response = await fetch(url, {
 });
 
 console.log(response.status, await response.json());
+if (!response.ok) process.exitCode = 1;
 ```
 
-### 2.2 仅传对端单话轮 WAV 音频
+### 2.2 传入对端单话轮 WAV 音频
 
 #### cURL
 
@@ -134,6 +135,34 @@ payload = {
 response = requests.post(url, headers=headers, json=payload, timeout=60)
 response.raise_for_status()
 print(response.json())
+```
+
+#### Node.js
+
+```javascript
+import { readFile } from "node:fs/promises";
+
+const audio = (await readFile("sample.wav")).toString("base64");
+const url = "https://platform.zhivita.com/v1/voice-assistant/classification";
+const response = await fetch(url, {
+  method: "POST",
+  headers: {
+    Authorization: "Bearer " + process.env.ZHIVITA_API_KEY,
+    "Content-Type": "application/json",
+    "X-Call-Record-Id": "demo-call-001",
+  },
+  body: JSON.stringify({
+    audio_id: "demo-call-001",
+    history: [
+      { role: "assistant", content: "您好，请问现在方便通话吗？" },
+      { role: "user", audio_content: audio },
+    ],
+  }),
+  signal: AbortSignal.timeout(60000),
+});
+
+console.log(response.status, await response.json());
+if (!response.ok) process.exitCode = 1;
 ```
 
 ### 2.3 同时传入文本和 WAV 音频（推荐，声学+语义融合判别）

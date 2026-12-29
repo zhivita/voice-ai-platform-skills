@@ -2,7 +2,7 @@
 
 面向 AI 编程智能体（Claude Code、Cursor、Codex、Antigravity、Windsurf、Cline、WorkBuddy 等）的 **[ZhiVita AI 开放平台](https://platform.zhivita.com)** 官方开发者 Skills 仓库。
 
-安装后，你的 AI 编程助手将自动掌握 ZhiVita PaaS 全部实时语音交互、全双工话轮控制（FDTC）、流式 ASR / TTS、声音克隆、太一（Taiyi Jev）0-Decode 决策评估模型及外呼辅助判别接口的精确协议规范、统一错误信封、防坑守则与多语言（cURL / Python / JavaScript / Node.js / Java）接入代码。
+安装后，你的 AI 编程助手将自动掌握 ZhiVita PaaS 全部实时语音交互（Taiyi Live）、全双工话轮控制（FDTC）、流式 ASR / TTS、声音克隆、太一（Taiyi Jev）0-Decode 决策评估模型及外呼辅助判别接口的精确协议规范、统一错误信封、防坑守则与多语言（cURL / Python / Node.js / Java）接入代码。
 
 ---
 
@@ -13,6 +13,10 @@
 支持自动识别并安装到 Claude Code、Cursor、Codex、Antigravity、Windsurf、Cline、GitHub Copilot、OpenCode 等主流 Agent：
 
 ```bash
+# 全局安装（推荐，对本机所有项目生效，不污染当前 Git 仓库）
+npx -y skills add zhivita/zhivita-paas-skills -g -y
+
+# 或仅安装到当前项目（写入项目根目录 .agents/skills/）
 npx skills add zhivita/zhivita-paas-skills
 ```
 
@@ -25,12 +29,12 @@ npx skills add zhivita/zhivita-paas-skills
 
 ### 方式三：手动克隆安装
 
-将 `skills/zhivita-api` 复制或软链接至项目的 `.agents/skills/`（或 `.claude/skills/`）目录：
+将 `skills/zhivita-api` 复制或软链接至全局 `~/.agents/skills/`（或项目的 `.agents/skills/`、`.claude/skills/`）目录：
 
 ```bash
 git clone https://github.com/zhivita/zhivita-paas-skills.git
-mkdir -p .agents/skills
-cp -R zhivita-paas-skills/skills/zhivita-api .agents/skills/
+mkdir -p ~/.agents/skills
+cp -R zhivita-paas-skills/skills/zhivita-api ~/.agents/skills/
 ```
 
 ---
@@ -44,7 +48,7 @@ cp -R zhivita-paas-skills/skills/zhivita-api .agents/skills/
 | — | **API Key 鉴权、统一错误信封与目录总览** | — | `Authorization: Bearer sk-zv-live-*`<br>`X-Request-Id` 全链路透传 | — | [`auth-and-catalog.md`](skills/zhivita-api/references/auth-and-catalog.md) |
 | `LIVEFLASH` | **Taiyi Live Flash**<br>全双工实时语音 · 极速响应 | `taiyi-live-flash` | `WSS /v1/realtime?model=taiyi-live-flash` | ¥0.200 / 分钟（按秒计费） | [`realtime-taiyi-live.md`](skills/zhivita-api/references/realtime-taiyi-live.md) |
 | `LIVEPRO` | **Taiyi Live Pro**<br>全双工实时语音 · 高阶智能 | `taiyi-live-pro` | `WSS /v1/realtime?model=taiyi-live-pro` | ¥0.300 / 分钟（按秒计费） | [`realtime-taiyi-live.md`](skills/zhivita-api/references/realtime-taiyi-live.md) |
-| `FDTC` | **Full-Duplex Turn Control (FDTC)**<br>全双工对话交互控制 | `zhivita-tcm-v2` | `WSS /v1/tcm/listen` | ¥0.030 ~ ¥0.045 / 分钟（按秒计费） | [`tcm-turn-control.md`](skills/zhivita-api/references/tcm-turn-control.md) |
+| `FDTC` | **Full-Duplex Turn Control (FDTC)**<br>全双工对话交互控制 | `zhivita-tcm-v2` | `WSS /v1/tcm/listen` | ¥0.100 ~ ¥0.115 / 分钟（按秒计费） | [`tcm-turn-control.md`](skills/zhivita-api/references/tcm-turn-control.md) |
 | `ASR` | **ASR 实时语音识别**<br>流式转写 · 声纹锁定 · 热词增强 | `taiyi-asr` | `WSS /v1/audio/asr/stream` | ¥0.015 / 分钟（按秒计费） | [`asr-streaming.md`](skills/zhivita-api/references/asr-streaming.md) |
 | `TTS` | **TTS 实时语音合成 + 声音克隆**<br>多轮复用 · 实时打断 · 在线克隆 | `taiyi-tts` | `WSS /v1/audio/tts/stream`<br>`GET/POST /v1/audio/tts/voices` | ¥2.00 / 万字 | [`tts-and-voice-cloning.md`](skills/zhivita-api/references/tts-and-voice-cloning.md) |
 | `JEV` | **Taiyi Jev (System One)**<br>太一 0-Decode 文本决策评估大模型 | `taiyi-jev-pro` | `POST /v1/systemone` | ¥0.500 / 百万输入 Tokens（输出免费） | [`systemone-taiyi-jev.md`](skills/zhivita-api/references/systemone-taiyi-jev.md) |
@@ -57,7 +61,7 @@ cp -R zhivita-paas-skills/skills/zhivita-api .agents/skills/
 ## 前置准备
 
 1. 登录 [ZhiVita AI 开放平台控制台](https://platform.zhivita.com/dashboard)，进入 **调用管理 -> API Key**（`https://platform.zhivita.com/api-keys`）创建密钥（格式为 `sk-zv-live-...`）。
-2. 在开发环境中配置环境变量：
+2. 在服务端开发环境中配置环境变量：
 
 ```bash
 export ZHIVITA_API_KEY="sk-zv-live-YOUR_API_KEY"
@@ -87,7 +91,7 @@ curl -sS -X POST "https://platform.zhivita.com/v1/systemone" \
 
 安装本 Skill 后，可以直接向 AI 编程助手提出如下开发任务：
 
-- *“帮我用 Python `websockets` 接入 ZhiVita `taiyi-live-flash` 实时语音接口，支持 16kHz 双轨音频推流、`audio.input.ack` 16 帧背压控制、`opening.uninterruptible` 开场白保护提示和 `playback.command` 2 秒内回执。”*
+- *“帮我用 Python `websockets` 接入 ZhiVita `taiyi-live-flash` 实时语音接口，支持 16kHz 双轨 `160ms` 节拍音频推流、`audio.input.ack` 16 帧背压控制、`opening.uninterruptible` 开场白保护提示和 `playback.command` 2 秒内回执。”*
 - *“基于 ZhiVita FDTC（`/v1/tcm/listen`）+ 自建大模型 + ZhiVita 流式 TTS（`/v1/audio/tts/stream`）写一个支持实时打断（`STOP` -> `CancelTurn`）的全双工语音对话服务。”*
 - *“用 ZhiVita System One（`POST /v1/systemone`，模型 `taiyi-jev-pro`）实现外呼客户单轮多标签意图识别（`multi_label`）、加微状态 NOTA 单选（`choice` + `allow_none`）、RAG 文档相关性打分（`score`）与实时打断判定（`noul`）。”*
 - *“写一个外呼接通前 2 轮的前置检测模块：同时调用 ZhiVita 语音助手识别接口判断是否为 AI 秘书代接，并调用性别识别接口读取 `gender` 与 `confidence` 决定称呼先生还是女士。”*
@@ -126,8 +130,8 @@ zhivita-paas-skills/
 
 ## Roadmap
 
-- [x] **Phase 1 (`v0.1.0` ~ `v0.2.0`)**：全量开放平台 HTTP & WebSocket 接口协议文档、统一 `snake_case` 响应与错误信封规范、防坑约束与多语言接入示例 Skills
-- [ ] **Phase 2**：官方开发者 CLI 工具与对应操作 Skills
+- [x] **Phase 1 (`v0.1.0` ~ `v0.2.1`)**：全量开放平台 HTTP & WebSocket 接口协议文档、统一 `snake_case` 响应与错误信封规范、防坑约束与多语言生产级接入示例 Skills
+- [ ] **Phase 2**：官方开放平台开发者 CLI 工具与对应操作 Skills
 - [ ] **Phase 3**：官方 ZhiVita MCP Server 集成
 
 ---

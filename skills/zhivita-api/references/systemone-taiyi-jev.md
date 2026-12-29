@@ -493,3 +493,12 @@ if (res.ok && data.predictions) {
 | `400` | `invalid_request_error` | `context_length_exceeded` | 渲染后输入超过 `4096 tokens` 上限（`param: "state"`） | `false` |
 | `500` | `server_error` | `inference_error` | 模型推理内部异常（`param: null`） | `true` |
 | `503` | `server_error` | `engine_overloaded` | 推理队列繁忙或超时保护（`param: null`） | `true` |
+
+---
+
+## 使用限制与工程最佳实践
+
+- **职责边界**：System One API 仅返回结构化校准概率判断结果，不生成面向终端用户的自然语言回复话术。
+- **上下文窗口管理**：单次请求中 `state` 与单题渲染后的总长度上限为 **`4096 tokens`**；长多轮通话建议保留最近关键轮次（如近 `6 ~ 8` 轮）。
+- **正确理解校准概率与双阈值策略**：对于 `noul`，`p_true` 接近 `0.5` 代表模型证据不足/不确定，而非“程度中等”。对误判敏感的高风险门控（如流式抢答 ASR 预生成回复复用），建议采用**上下双阈值**（如 `p_true >= 0.85` 放行复用、中间灰区走保守重算）。
+- **单题单一有序维度原则**：`score` 每道题只评估一个有序维度；跨不同档位数量（如 4 档题 vs 10 档题）横向比较或统一设阈值时，请使用 `normalized_score`（`[0, 1]`）而非 `expected_level`。

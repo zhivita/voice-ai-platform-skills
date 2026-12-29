@@ -130,6 +130,21 @@ print(response.status_code, response.json())
 
 将可直接下载的公网音频链接保存到环境变量 `AUDIO_URL`（示例截取第 1 秒至第 2 秒）：
 
+#### cURL
+
+```bash
+set -o pipefail
+jq -n '{
+  file_url: env.AUDIO_URL, start_offset: 1000, end_offset: 2000
+}' |
+  curl -sS "https://platform.zhivita.com/v1/gender" \
+    -H "Authorization: Bearer $ZHIVITA_API_KEY" \
+    -H "Content-Type: application/json" \
+    --data-binary @-
+```
+
+#### Python
+
 ```python
 import os
 import requests
@@ -147,6 +162,27 @@ response = requests.post(
     timeout=30,
 )
 print(response.status_code, response.json())
+```
+
+#### Node.js
+
+```javascript
+const payload = {
+  file_url: process.env.AUDIO_URL,
+  start_offset: 1000,
+  end_offset: 2000,
+};
+
+const response = await fetch("https://platform.zhivita.com/v1/gender", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.ZHIVITA_API_KEY}`,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify(payload),
+  signal: AbortSignal.timeout(30000),
+});
+console.log(response.status, await response.json());
 ```
 
 > [!NOTE]
@@ -170,7 +206,7 @@ print(response.status_code, response.json())
 - **大小**：设置起止时间不会减少上传或下载量，文件超过 `8 MiB` 时请先在本地裁剪后再提交。
 
 > [!TIP]
-> 建议选取目标说话人清晰、连续的语音，避开静音、回铃音和多人重叠说话。
+> `100` 毫秒是最低时长要求；**接近静音的微弱噪声片段仍可能产生高置信度结果**（仅全零静音返回 `unknown`）。建议结合 VAD 选取目标说话人清晰、连续的语音片段，避开静音、回铃音和多人重叠说话。
 
 ---
 
@@ -208,7 +244,7 @@ print(response.status_code, response.json())
 
 ### 4.3 计费规则
 
-**价格为 `¥5.000 / 千次`（单次 `¥0.005`）。**
+**价格为 `¥5.000 / 千次`（折合每次 `¥0.005`）。**
 
 | HTTP 状态 | 结果 | 计费 |
 | :---: | :--- | :--- |

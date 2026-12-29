@@ -6,11 +6,12 @@
 
 > **职责边界**：FDTC 不内置对话回复大模型（LLM）与语音合成（TTS），由业务方自由编排回复生成与语音合成播放链路。
 
-- **服务端 WebSocket 地址**：`wss://platform.zhivita.com/v1/tcm/listen`（支持零 Query 直连，或携带 `?model=zhivita-tcm-v2`；携带其他查询参数握手直接返回 `400 invalid_query`）
-- **浏览器端 WebSocket 地址**：`wss://platform.zhivita.com/v1/tcm/listen?model=zhivita-tcm-v2&token=ek_YOUR_EPHEMERAL_TOKEN`（60s 短期令牌，严禁前端硬编码永久密钥）
-- **鉴权与追踪**：服务端握手请求头携带 `Authorization: Bearer <api_key>`，可选传入 `X-Request-Id`（握手响应头与所有下行文本帧顶层 `request_id` 原样透传）
-- **单帧消息上限**：支持最大 **`16 MiB`**（`16,777,216` 字节），满足 `RegisterSpeaker` 上传 `1s ~ 30s` 参考音频（客户端建连建议显式配置 `max_size >= 16 MiB`）
-- **计费口径**：每累计 30 秒有效音频分片结算、断开时补齐尾差；**建联成功后不足 5 秒按 5 秒计费，超过 5 秒按有效音频累计向上取整至整秒计费**，仅建联失败或服务端异常不计费；`RegisterSpeaker` 参考音频不计入计费时长。开启内置 ASR（`asr_enabled = true`，默认）定价 **`¥0.045 / 分钟`**，关闭 ASR（`asr_enabled = false`）定价 **`¥0.030 / 分钟`**。
+- **WebSocket 地址**：`wss://platform.zhivita.com/v1/tcm/listen`（支持零 Query 直连，或携带 `?model=zhivita-tcm-v2`；携带其他查询参数握手直接返回 `400 invalid_query`）
+- **鉴权与追踪**：服务端握手请求头携带 `Authorization: Bearer <api_key>`，可选传入 `X-Request-Id`（握手响应头与所有下行文本帧顶层 `request_id` 原样透传）；前端网页/小程序/移动端严禁暴露 API Key，请由业务后端代理转发
+- **单帧消息上限**：支持最大 **`16 MiB`**（`16,777,216` 字节），满足 `RegisterSpeaker` 上传 `1s ~ 30s` 参考音频（客户端建连请显式配置 `max_size >= 16 MiB`）
+- **计费口径**：每累计 30 秒有效音频分片结算、断开时补齐尾差；**建联成功后不足 5 秒按 5 秒计费，超过 5 秒按有效音频累计向上取整至整秒计费**，仅建联失败或服务端异常不计费；`RegisterSpeaker` 参考音频不计入计费时长。
+  - 开启内置 ASR（`asr_enabled = true`，默认）：**`¥0.115 / 分钟`**（含 ASR）
+  - 关闭内置 ASR（`asr_enabled = false`）：**`¥0.100 / 分钟`**（不含 ASR）
 
 ---
 
@@ -57,7 +58,7 @@
      "response_id": "resp_001"
    }
    ```
-   - `playback_revision`：严格递增整数；`state`：`LISTENING` / `SPEAKING` / `BACKCHANNEL`；`response_id`：播放态（`SPEAKING` / `BACKCHANNEL`）必填非空。
+   - `playback_revision`：严格递增整数；`state`：`LISTENING` / `SPEAKING` / `BACKCHANNEL`；`response_id`：播放态（`SPEAKING` / `BACKCHANNEL`）必填非空（`LISTENING` 态可省略）。
 5. **二进制双轨 PCM 帧（Binary Frame，每 `160ms` 一帧，非交错前后拼接布局 `user_then_ai`）**：
    - `8000 Hz`：固定 **`5120` 字节**（前 `2560B` 用户轨 + 后 `2560B` AI 实播参考轨）
    - `16000 Hz`：固定 **`10240` 字节**（前 `5120B` 用户轨 + 后 `5120B` AI 实播参考轨）
@@ -66,13 +67,36 @@
 
 ---
 
-## 3. 下行接口（Server -> Client）
+## 3. 下行接口（Server -> Client）与报文结构
 
 - **`Connected`**：返回 `request_id`、`protocol_version: 2`、`frame_ms: 160`、`sample_rate`、`channels: 2`、`layout: "user_then_ai"`、`asr_enabled`、`reply_backchannel`。
 - **`ConfigureSuccess`**：配置校验通过回执（**注意**：配置非法不再返回 `ConfigureFailure`，改为直接发送标准小写 `type: "error"` 帧并以 `4400` 关连）。
 - **`SpeakerRegistered`**：声纹锁定确认（`sample_rate`、`reference_bytes`、`retained_reference_bytes`、`reference_seconds`）。
 - **`TurnInfo`**：用户话轮**完整覆盖快照**（按 `turn_index` + 单调递增 `revision` 整句覆盖 `transcript`，切勿增量拼接），`event` 为 `StartOfTurn` / `UpdateOfTurn` / `EagerEndOfTurn` / `TurnResumed` / `EndOfTurn`（当 `event == "EndOfTurn"` 且 `trigger == "backchannel"` 时仅作用户附和展示，不触发下游大模型回复）。
-- **`InteractionAction`**：`action.type` 为 `STOP` / `RESUME` / `BACKCHANNEL`，携带 `action_id`（用于去重）、`target_response_id`、`target_turn_index`、`suggested_text`（`continuer` / `encourage` / `info_ack` / `empathy`）。
+- **`InteractionAction`**：实时交互控制指令，控制明细位于嵌套对象 **`action`** 内：
+
+```json
+{
+  "type": "InteractionAction",
+  "request_id": "req_01JFX9K2M8P4Q7R1",
+  "audio_position_ms": 3520,
+  "action": {
+    "type": "STOP",
+    "action_id": "act_01JFX...",
+    "target_response_id": "resp_001",
+    "target_turn_index": 1,
+    "suggested_text": null
+  }
+}
+```
+
+| `action.type` | 分支条件 | 业务动作建议 |
+| :--- | :--- | :--- |
+| `STOP` | `action.target_response_id` 非空 | **打断暂停当前播报**：立即暂停/打断正在播报的 `target_response_id`（如向流式 TTS 发 `CancelTurn` 或暂停本地缓冲），并上报 `PlaybackUpdate(LISTENING)` |
+| `STOP` | `action.target_response_id` 为空且 `target_turn_index` 非空 | **防抢话暂挂回复**：用户尚未真正说完，暂缓播报针对用户话轮 `target_turn_index` 预生成的回复 |
+| `RESUME` | `action.target_response_id` 非空 | **恢复续播**：用户插话被判定为非打断，恢复继续播报刚才被暂停的 `target_response_id` |
+| `RESUME` | `action.target_response_id` 为空且 `target_turn_index` 非空 | **解除暂挂**：开始播报此前针对 `target_turn_index` 暂挂的回复 |
+| `BACKCHANNEL` | `action.suggested_text` 为 `continuer` / `encourage` / `info_ack` / `empathy` | **AI 智能附和**：可按建议类别播放简短附和音（如“嗯嗯”“明白”），期间上报 `PlaybackUpdate(BACKCHANNEL)`，并用 `action.action_id` 去重 |
 
 ---
 
@@ -103,16 +127,16 @@
 
 ---
 
-## 5. 快速接入代码示例
+## 5. 生产级接入代码示例
 
 ### 5.1 cURL / `websocat`
 
 ```bash
 websocat "wss://platform.zhivita.com/v1/tcm/listen" \
-  -H "Authorization: Bearer sk-zv-live-YOUR_API_KEY"
+  -H "Authorization: Bearer ${ZHIVITA_API_KEY}"
 ```
 
-### 5.2 Python（服务端直连 `websockets`）
+### 5.2 Python（`websockets` 双协程：160ms 双轨节拍推流 + 话轮/打断消费）
 
 ```python
 import asyncio
@@ -122,24 +146,82 @@ import websockets
 
 API_KEY = os.environ["ZHIVITA_API_KEY"]
 HEADERS = {"Authorization": f"Bearer {API_KEY}"}
+SAMPLE_RATE = 16000
+TRACK_BYTES = 5120 if SAMPLE_RATE == 16000 else 2560  # 单轨 160ms 字节数（双轨拼接后为 10240B / 5120B）
+
+
+async def pacer_loop(ws, audio_queue: asyncio.Queue[tuple[bytes, bytes]], stop_evt: asyncio.Event):
+    silence = bytes(TRACK_BYTES)
+    loop = asyncio.get_running_loop()
+    next_tick = loop.time()
+
+    while not stop_evt.is_set():
+        try:
+            user_pcm, ai_pcm = audio_queue.get_nowait()
+        except asyncio.QueueEmpty:
+            user_pcm, ai_pcm = silence, silence
+
+        # user_then_ai 非交错前后拼接布局（静音期持续发全 0 帧）
+        await ws.send(user_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00") + ai_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00"))
+        next_tick += 0.160
+        delay = next_tick - loop.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        else:
+            next_tick = loop.time()
+
+
+async def recv_loop(ws, stop_evt: asyncio.Event):
+    turns: dict[int, tuple[int, str]] = {}
+    seen_actions: set[str] = set()
+
+    async for raw in ws:
+        msg = json.loads(raw)
+        mtype = msg.get("type")
+
+        if mtype == "TurnInfo":
+            # 严格按 turn_index + revision 整句覆盖快照，禁止增量拼接
+            t_idx, rev = int(msg["turn_index"]), int(msg["revision"])
+            if rev >= turns.get(t_idx, (-1, ""))[0]:
+                turns[t_idx] = (rev, msg.get("transcript", ""))
+            if msg.get("event") == "EndOfTurn" and msg.get("trigger") == "backchannel":
+                print(f"[用户附和 turn={t_idx}，仅展示不触发回复] {turns[t_idx][1]}")
+            else:
+                print(f"[{msg.get('event')} turn={t_idx} rev={rev}] {turns[t_idx][1]}")
+
+        elif mtype == "InteractionAction":
+            action = msg.get("action") or {}
+            act_id = action.get("action_id")
+            if act_id and act_id in seen_actions:
+                continue
+            if act_id:
+                seen_actions.add(act_id)
+            print("InteractionAction:", action)
+
+        elif mtype == "error":
+            print("FDTC error:", msg.get("request_id"), msg.get("error"))
+            stop_evt.set()
+            break
 
 
 async def main():
     uri = "wss://platform.zhivita.com/v1/tcm/listen"
     async with websockets.connect(uri, additional_headers=HEADERS, max_size=16 * 1024 * 1024) as ws:
-        connected = json.loads(await ws.recv())
-        print("Connected:", connected)
+        print("Connected:", json.loads(await ws.recv()))
 
-        # 1. 可选：首帧音频前配置采样率（8000 / 16000）、内置转写开关与 AI 附和活跃度（low / high）
+        # 1. 首帧音频前配置并等待 ConfigureSuccess
         await ws.send(json.dumps({
             "type": "Configure",
-            "sample_rate": 16000,
+            "sample_rate": SAMPLE_RATE,
             "asr_enabled": True,
             "reply_backchannel": {"mode": "low"},
         }))
-        print("ConfigureSuccess:", await ws.recv())
+        cfg_ack = json.loads(await ws.recv())
+        if cfg_ack.get("type") == "error":
+            raise RuntimeError(cfg_ack)
+        print("ConfigureSuccess:", cfg_ack)
 
-        # 2. 可选：asr_enabled=True 时同步热词与对话历史（context_revision、keyterms、context.history 均必填）
+        # 2. 可选：同步热词与对话历史（context_revision、keyterms、context.history 均必填）
         await ws.send(json.dumps({
             "type": "ContextUpdate",
             "context_revision": 1,
@@ -147,36 +229,37 @@ async def main():
             "context": {"history": []},
         }))
 
-        # 3. 上报初始 AI 播放状态（LISTENING / SPEAKING / BACKCHANNEL）
+        # 3. 上报初始 AI 播放状态
         await ws.send(json.dumps({
             "type": "PlaybackUpdate",
             "playback_revision": 1,
             "state": "LISTENING",
         }))
 
-        # 4. 每 160ms 发送一帧双轨 PCM16LE 二进制帧（8kHz 为 5120B，16kHz 为 10240B；前用户轨 + 后 AI 实播参考轨）
-        user_pcm = bytes(5120)
-        ai_pcm = bytes(5120)
-        await ws.send(user_pcm + ai_pcm)
-
-        # 5. 优雅结束会话
-        await ws.send(json.dumps({"type": "CloseStream"}))
+        stop_evt = asyncio.Event()
+        audio_queue: asyncio.Queue[tuple[bytes, bytes]] = asyncio.Queue()
+        await asyncio.gather(recv_loop(ws, stop_evt), pacer_loop(ws, audio_queue, stop_evt))
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-### 5.3 JavaScript（浏览器端 60s 短期令牌接入）
+### 5.3 Node.js（服务端接入，`npm install ws`）
 
 ```javascript
-const ws = new WebSocket(
-  'wss://platform.zhivita.com/v1/tcm/listen?model=zhivita-tcm-v2&token=ek_YOUR_EPHEMERAL_TOKEN'
-);
-ws.binaryType = 'arraybuffer';
+import WebSocket from 'ws';
 
-ws.onmessage = (event) => {
-  const msg = JSON.parse(event.data);
+const ws = new WebSocket('wss://platform.zhivita.com/v1/tcm/listen', {
+  headers: { Authorization: `Bearer ${process.env.ZHIVITA_API_KEY}` },
+  maxPayload: 16 * 1024 * 1024,
+});
+
+const turns = new Map();
+let pacerTimer = null;
+
+ws.on('message', (data) => {
+  const msg = JSON.parse(data.toString('utf8'));
   if (msg.type === 'Connected') {
     ws.send(JSON.stringify({
       type: 'Configure',
@@ -186,17 +269,29 @@ ws.onmessage = (event) => {
     }));
   } else if (msg.type === 'ConfigureSuccess') {
     ws.send(JSON.stringify({ type: 'PlaybackUpdate', playback_revision: 1, state: 'LISTENING' }));
-    ws.send(new Uint8Array(msg.sample_rate === 16000 ? 10240 : 5120));
+    const frameBytes = msg.sample_rate === 16000 ? 10240 : 5120;
+    const silenceDualFrame = Buffer.alloc(frameBytes);
+    pacerTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(silenceDualFrame);
+    }, 160);
   } else if (msg.type === 'TurnInfo') {
-    if (msg.event === 'EndOfTurn' && msg.trigger === 'backchannel') {
-      console.log('用户附和转写（仅展示，不触发回复）:', msg.transcript);
-    } else {
-      console.log('话轮快照:', msg.event, msg.turn_index, msg.transcript);
+    const prev = turns.get(msg.turn_index);
+    if (!prev || msg.revision >= prev.revision) {
+      turns.set(msg.turn_index, msg);
+      if (msg.event === 'EndOfTurn' && msg.trigger === 'backchannel') {
+        console.log('用户附和转写（仅展示，不触发回复）:', msg.transcript);
+      } else {
+        console.log('话轮快照:', msg.event, msg.turn_index, msg.transcript);
+      }
     }
   } else if (msg.type === 'InteractionAction') {
     console.log('交互控制指令:', msg.action);
   } else if (msg.type === 'error') {
     console.error('FDTC error:', msg.error, 'request_id:', msg.request_id);
   }
-};
+});
+
+ws.on('close', () => {
+  if (pacerTimer) clearInterval(pacerTimer);
+});
 ```
