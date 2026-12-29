@@ -153,7 +153,7 @@
 
 ### 3.1 关键下行消息 JSON 字段示例
 
-```json
+```jsonc
 // 1) session.created (注意 audio.sampleRate 为 camelCase)
 {
   "eventId": "s_001",
@@ -311,6 +311,8 @@ websocat "wss://platform.zhivita.com/v1/realtime?model=taiyi-live-flash" \
 ### 5.2 Python（`websockets` 双协程：160ms 节拍器 + 16 帧背压 + 真实播放回执）
 
 ```python
+from __future__ import annotations
+
 import asyncio
 import base64
 import json
@@ -339,12 +341,18 @@ class TaiyiLiveClient:
         self.max_pending = 16
         self.ack_cond = asyncio.Condition()
 
-        # 播放队列与进度跟踪
+        # 播放队列与进度跟踪（按 responseId 拼接分片残余字节，避免句中不足一帧被提前补零断续）
         self.playback_state = "idle"  # "idle" | "playing" | "backchannel"
+        self.active_response_id: str | None = None
         self.response_kind: dict[str, str] = {}
+        self.response_paused: set[str] = set()
+        self.started_reported: set[str] = set()
+        self.completed_reported: set[str] = set()
         self.audio_ended: set[str] = set()
+        self.pcm_remainder: dict[str, bytearray] = {}
         self.played_samples: dict[str, int] = {}
-        self.playout_queue: deque[tuple[str, bytes]] = deque()
+        # 队列项: (response_id, raw_pcm_bytes<=BYTES_PER_FRAME, real_original_samples)
+        self.playout_queue: deque[tuple[str, bytes, int]] = deque()
         self.user_turns: dict[str, tuple[int, str]] = {}
 
     async def emit(self, event_type: str, **body):
@@ -363,24 +371,55 @@ class TaiyiLiveClient:
             report["commandId"] = command_id
         await self.emit("playback.report", **report)
 
-    def _pop_playback_frame(self) -> tuple[bytes, dict, str | None]:
-        if not self.playout_queue or self.playback_state == "idle":
-            return SILENCE_PCM, {"state": "idle", "responseId": None, "playedSamples": 0}, None
+    def _has_queued_frames(self, rid: str) -> bool:
+        return any(q_rid == rid for q_rid, _, _ in self.playout_queue)
 
-        rid, chunk = self.playout_queue.popleft()
-        if len(chunk) < BYTES_PER_FRAME:
-            chunk = chunk + bytes(BYTES_PER_FRAME - len(chunk))
-        self.played_samples[rid] = self.played_samples.get(rid, 0) + SAMPLES_PER_FRAME
+    def _pop_playback_frame(self) -> tuple[bytes, dict, str | None, str | None]:
+        # 检查是否有在上一拍刚好排空、且本拍前才收到 audio.output.end 的响应需补发 completed
+        for rid in list(self.audio_ended):
+            if (
+                rid not in self.completed_reported
+                and not self.pcm_remainder.get(rid)
+                and not self._has_queued_frames(rid)
+            ):
+                if self.active_response_id == rid:
+                    self.active_response_id = None
+                    self.playback_state = "idle"
+                return SILENCE_PCM, {"state": "idle", "responseId": None, "playedSamples": 0}, None, rid
+
+        if not self.playout_queue:
+            return SILENCE_PCM, {"state": "idle", "responseId": None, "playedSamples": 0}, None, None
+
+        head_rid = self.playout_queue[0][0]
+        if head_rid in self.response_paused:
+            return SILENCE_PCM, {"state": "idle", "responseId": None, "playedSamples": 0}, None, None
+
+        rid, raw_chunk, real_samples = self.playout_queue.popleft()
+        self.active_response_id = rid
+        kind = self.response_kind.get(rid, "reply")
+        self.playback_state = "backchannel" if kind == "backchannel" else "playing"
+
+        started_rid = None
+        if rid not in self.started_reported:
+            self.started_reported.add(rid)
+            started_rid = rid
+
+        padded_chunk = raw_chunk if len(raw_chunk) == BYTES_PER_FRAME else raw_chunk + bytes(BYTES_PER_FRAME - len(raw_chunk))
+        # 注意：playedSamples 只累计消耗的真实原始语音采样 real_samples，绝不计入客户端尾部补零静音采样！
+        self.played_samples[rid] = self.played_samples.get(rid, 0) + real_samples
         meta = {"state": self.playback_state, "responseId": rid, "playedSamples": self.played_samples[rid]}
 
         finished_rid = None
-        if rid in self.audio_ended and not any(q_rid == rid for q_rid, _ in self.playout_queue):
+        if rid in self.audio_ended and not self._has_queued_frames(rid):
             finished_rid = rid
+            self.active_response_id = None
             self.playback_state = "idle"
-        return chunk, meta, finished_rid
+        return padded_chunk, meta, started_rid, finished_rid
 
     async def pacer_loop(self, mic_queue: asyncio.Queue[bytes]):
         await self.ready.wait()
+        if self.closed:
+            return
         loop = asyncio.get_running_loop()
         next_tick = loop.time()
 
@@ -396,21 +435,29 @@ class TaiyiLiveClient:
             except asyncio.QueueEmpty:
                 mic_pcm = SILENCE_PCM
             mic_pcm = (mic_pcm + SILENCE_PCM)[:BYTES_PER_FRAME]
-            ref_pcm, playback_meta, finished_rid = self._pop_playback_frame()
+            ref_pcm, playback_meta, started_rid, finished_rid = self._pop_playback_frame()
 
-            # 先发包含最后一段实播波形的 audio.input，再上报 completed 回执
-            await self.emit(
-                "audio.input",
-                frameSeq=self.frame_seq,
-                startSample=self.frame_seq * SAMPLES_PER_FRAME,
-                microphonePcm=base64.b64encode(mic_pcm).decode("ascii"),
-                playbackReferencePcm=base64.b64encode(ref_pcm).decode("ascii"),
-                playback=playback_meta,
-            )
-            self.frame_seq += 1
+            try:
+                if started_rid:
+                    await self.send_report(started_rid, state="playing", reason="natural")
 
-            if finished_rid:
-                await self.send_report(finished_rid, state="completed", reason="natural")
+                # 严格时序：先发包含最后一段实播波形的 audio.input，再上报 completed 回执
+                await self.emit(
+                    "audio.input",
+                    frameSeq=self.frame_seq,
+                    startSample=self.frame_seq * SAMPLES_PER_FRAME,
+                    microphonePcm=base64.b64encode(mic_pcm).decode("ascii"),
+                    playbackReferencePcm=base64.b64encode(ref_pcm).decode("ascii"),
+                    playback=playback_meta,
+                )
+                self.frame_seq += 1
+
+                if finished_rid and finished_rid not in self.completed_reported:
+                    self.completed_reported.add(finished_rid)
+                    await self.send_report(finished_rid, state="completed", reason="natural")
+            except websockets.ConnectionClosed:
+                self.closed = True
+                break
 
             next_tick += 0.160
             delay = next_tick - loop.time()
@@ -420,86 +467,112 @@ class TaiyiLiveClient:
                 next_tick = loop.time()
 
     async def recv_loop(self):
-        async for raw in self.ws:
-            evt = json.loads(raw)
-            etype = evt.get("type")
+        try:
+            async for raw in self.ws:
+                evt = json.loads(raw)
+                etype = evt.get("type")
 
-            if etype == "session.created":
-                await self.emit(
-                    "session.configure",
-                    protocol="realtime-voice-v1",
-                    mode="standard",
-                    sample_rate=SAMPLE_RATE,
-                    userTranscript=True,
-                    userNoResponseTimeoutMs=5000,
-                    openingText="您好，请问有什么可以帮您？",
-                    openingInterruptibleRatio=0.5,
-                    enabledTools=[],
-                    tts={"voiceId": "zhangwei", "speed": 1.0, "volume": 1.0},
-                    speaker={"mode": "denoise"},
-                    backchannel={"mode": "low"},
-                )
-            elif etype == "session.ready":
-                limits = evt.get("limits") or {}
-                self.max_pending = int(limits.get("maxPendingInputFrames", 16))
-                self.ready.set()
-            elif etype == "audio.input.ack":
-                async with self.ack_cond:
-                    self.acked_seq = max(self.acked_seq, int(evt["throughFrameSeq"]))
-                    self.ack_cond.notify_all()
-            elif etype == "transcript.updated":
-                tid, rev = str(evt.get("turnId", "")), int(evt.get("revision", 0))
-                if rev >= self.user_turns.get(tid, (-1, ""))[0]:
-                    self.user_turns[tid] = (rev, evt.get("text", ""))
-                    print(f"[用户 turn={tid} rev={rev}] {evt.get('text', '')}")
-            elif etype == "response.started":
-                rid = evt["responseId"]
-                self.response_kind[rid] = evt.get("kind", "reply")
-                self.played_samples[rid] = 0
-            elif etype == "audio.output.start":
-                rid = evt["responseId"]
-                if not evt.get("paused", False):
-                    kind = self.response_kind.get(rid, "reply")
-                    self.playback_state = "backchannel" if kind == "backchannel" else "playing"
-                    await self.send_report(rid, state="playing", reason="natural")
-            elif etype == "audio.output.chunk":
-                rid = evt["responseId"]
-                pcm = base64.b64decode(evt["pcm"])
-                for i in range(0, len(pcm), BYTES_PER_FRAME):
-                    self.playout_queue.append((rid, pcm[i : i + BYTES_PER_FRAME]))
-            elif etype == "audio.output.end":
-                self.audio_ended.add(evt["responseId"])
-            elif etype == "playback.command":
-                rid, op, cid = evt["responseId"], evt["operation"], evt["commandId"]
-                if op == "pause":
-                    self.playback_state = "idle"
-                    await self.send_report(rid, "paused", "command", cid)
-                elif op == "resume":
-                    kind = self.response_kind.get(rid, "reply")
-                    self.playback_state = "backchannel" if kind == "backchannel" else "playing"
-                    await self.send_report(rid, "playing", "command", cid)
-                elif op == "cancel":
-                    started = self.played_samples.get(rid, 0) > 0
-                    self.playout_queue = deque((r, c) for r, c in self.playout_queue if r != rid)
-                    self.playback_state = "idle"
-                    await self.send_report(rid, "cancelled" if started else "discarded", "command", cid)
-            elif etype == "opening.uninterruptible":
-                print("开场白保护期提示:", evt.get("message"))
-            elif etype == "error":
-                err = evt.get("error") or {}
-                print("error:", evt.get("request_id"), err)
-                if err.get("code") not in {
-                    "invalid_state",
-                    "response_generation_failed",
-                    "response_audio_failed",
-                    "tool_execution_failed",
-                }:
-                    self.closed = True
+                if etype == "session.created":
+                    await self.emit(
+                        "session.configure",
+                        protocol="realtime-voice-v1",
+                        mode="standard",
+                        sample_rate=SAMPLE_RATE,
+                        userTranscript=True,
+                        userNoResponseTimeoutMs=5000,
+                        openingText="您好，请问有什么可以帮您？",
+                        openingInterruptibleRatio=0.5,
+                        enabledTools=[],
+                        tts={"voiceId": "zhangwei", "speed": 1.0, "volume": 1.0},
+                        speaker={"mode": "denoise"},
+                        backchannel={"mode": "low"},
+                    )
+                elif etype == "session.ready":
+                    limits = evt.get("limits") or {}
+                    self.max_pending = int(limits.get("maxPendingInputFrames", 16))
+                    self.ready.set()
+                elif etype == "audio.input.ack":
+                    async with self.ack_cond:
+                        self.acked_seq = max(self.acked_seq, int(evt["throughFrameSeq"]))
+                        self.ack_cond.notify_all()
+                elif etype == "transcript.updated":
+                    tid, rev = str(evt.get("turnId", "")), int(evt.get("revision", 0))
+                    if rev >= self.user_turns.get(tid, (-1, ""))[0]:
+                        self.user_turns[tid] = (rev, evt.get("text", ""))
+                        print(f"[用户 turn={tid} rev={rev}] {evt.get('text', '')}")
+                elif etype == "response.started":
+                    rid = evt["responseId"]
+                    self.response_kind[rid] = evt.get("kind", "reply")
+                    self.played_samples[rid] = 0
+                    self.pcm_remainder[rid] = bytearray()
+                elif etype == "audio.output.start":
+                    rid = evt["responseId"]
+                    self.pcm_remainder.setdefault(rid, bytearray())
+                    if evt.get("paused", False):
+                        self.response_paused.add(rid)
+                elif etype == "audio.output.chunk":
+                    rid = evt["responseId"]
+                    buf = self.pcm_remainder.setdefault(rid, bytearray())
+                    buf.extend(base64.b64decode(evt["pcm"]))
+                    while len(buf) >= BYTES_PER_FRAME:
+                        frame = bytes(buf[:BYTES_PER_FRAME])
+                        del buf[:BYTES_PER_FRAME]
+                        self.playout_queue.append((rid, frame, SAMPLES_PER_FRAME))
+                elif etype == "audio.output.end":
+                    rid = evt["responseId"]
+                    buf = self.pcm_remainder.pop(rid, None)
+                    if buf:
+                        tail_bytes = bytes(buf)
+                        self.playout_queue.append((rid, tail_bytes, len(tail_bytes) // 2))
+                    self.audio_ended.add(rid)
+                elif etype == "playback.command":
+                    rid, op, cid = evt["responseId"], evt["operation"], evt["commandId"]
+                    if rid in self.completed_reported:
+                        if op in ("pause", "resume"):
+                            await self.send_report(rid, "completed", "command", cid)
+                        else:
+                            await self.send_report(rid, "discarded", "command", cid)
+                    elif op == "pause":
+                        self.response_paused.add(rid)
+                        if self.active_response_id == rid:
+                            self.playback_state = "idle"
+                        await self.send_report(rid, "paused", "command", cid)
+                    elif op == "resume":
+                        self.response_paused.discard(rid)
+                        self.started_reported.add(rid)
+                        kind = self.response_kind.get(rid, "reply")
+                        self.playback_state = "backchannel" if kind == "backchannel" else "playing"
+                        await self.send_report(rid, "playing", "command", cid)
+                    elif op == "cancel":
+                        started = self.played_samples.get(rid, 0) > 0
+                        self.response_paused.discard(rid)
+                        self.pcm_remainder.pop(rid, None)
+                        self.completed_reported.add(rid)
+                        self.playout_queue = deque((r, c, s) for r, c, s in self.playout_queue if r != rid)
+                        if self.active_response_id == rid:
+                            self.active_response_id = None
+                            self.playback_state = "idle"
+                        await self.send_report(rid, "cancelled" if started else "discarded", "command", cid)
+                elif etype == "opening.uninterruptible":
+                    print("开场白保护期提示:", evt.get("message"))
+                elif etype == "error":
+                    err = evt.get("error") or {}
+                    print("error:", evt.get("request_id"), err)
+                    if err.get("code") not in {
+                        "invalid_state",
+                        "response_generation_failed",
+                        "response_audio_failed",
+                        "tool_execution_failed",
+                    }:
+                        break
+                elif etype in ("session.hangup", "session.closed"):
+                    print(etype, evt)
                     break
-            elif etype in ("session.hangup", "session.closed"):
-                print(etype, evt)
-                self.closed = True
-                break
+        finally:
+            self.closed = True
+            self.ready.set()
+            async with self.ack_cond:
+                self.ack_cond.notify_all()
 
 
 async def main():
@@ -536,10 +609,30 @@ let frameSeq = 0;
 let ackedSeq = -1;
 let maxPending = 16;
 let pacerTimer = null;
+
+const responseKind = new Map();
+const pausedSet = new Set();
+const startedReported = new Set();
+const completedReported = new Set();
+const audioEnded = new Set();
+const pcmRemainder = new Map();
 const playedSamples = new Map();
+const playoutQueue = []; // [{ rid, pcmBuf, realSamples }]
 
 const emit = (type, body = {}) =>
   ws.send(JSON.stringify({ eventId: `c_${++eventSeq}`, type, ...body }));
+
+const sendReport = (responseId, state, reason, commandId = undefined) => {
+  const body = {
+    responseId,
+    state,
+    reason,
+    frameSeq: Math.max(0, frameSeq - 1),
+    playedSamples: playedSamples.get(responseId) ?? 0,
+  };
+  if (commandId) body.commandId = commandId;
+  emit('playback.report', body);
+};
 
 ws.on('message', (data) => {
   const msg = JSON.parse(data.toString('utf8'));
@@ -562,49 +655,104 @@ ws.on('message', (data) => {
     pacerTimer = setInterval(() => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (frameSeq - (ackedSeq + 1) >= maxPending) return; // 遵守 16 帧背压上限
+
+      // 检查上一拍已排空、本拍前刚收到 audio.output.end 的响应
+      for (const rid of audioEnded) {
+        if (
+          !completedReported.has(rid) &&
+          !(pcmRemainder.get(rid)?.length > 0) &&
+          !playoutQueue.some((item) => item.rid === rid)
+        ) {
+          completedReported.add(rid);
+          sendReport(rid, 'completed', 'natural');
+        }
+      }
+
+      let refB64 = SILENCE_B64;
+      let playbackMeta = { state: 'idle', responseId: null, playedSamples: 0 };
+      let finishedRid = null;
+
+      if (playoutQueue.length > 0 && !pausedSet.has(playoutQueue[0].rid)) {
+        const { rid, pcmBuf, realSamples } = playoutQueue.shift();
+        if (!startedReported.has(rid)) {
+          startedReported.add(rid);
+          sendReport(rid, 'playing', 'natural');
+        }
+        const padded =
+          pcmBuf.length === BYTES_PER_FRAME
+            ? pcmBuf
+            : Buffer.concat([pcmBuf, Buffer.alloc(BYTES_PER_FRAME - pcmBuf.length)]);
+        refB64 = padded.toString('base64');
+        const nextPlayed = (playedSamples.get(rid) ?? 0) + realSamples;
+        playedSamples.set(rid, nextPlayed);
+        const state = responseKind.get(rid) === 'backchannel' ? 'backchannel' : 'playing';
+        playbackMeta = { state, responseId: rid, playedSamples: nextPlayed };
+
+        if (audioEnded.has(rid) && !playoutQueue.some((item) => item.rid === rid)) {
+          finishedRid = rid;
+        }
+      }
+
       emit('audio.input', {
         frameSeq,
         startSample: frameSeq * SAMPLES_PER_FRAME,
         microphonePcm: SILENCE_B64,
-        playbackReferencePcm: SILENCE_B64,
-        playback: { state: 'idle', responseId: null, playedSamples: 0 },
+        playbackReferencePcm: refB64,
+        playback: playbackMeta,
       });
       frameSeq += 1;
+
+      if (finishedRid && !completedReported.has(finishedRid)) {
+        completedReported.add(finishedRid);
+        sendReport(finishedRid, 'completed', 'natural');
+      }
     }, 160);
   } else if (msg.type === 'audio.input.ack') {
     ackedSeq = Math.max(ackedSeq, msg.throughFrameSeq);
-  } else if (msg.type === 'audio.output.start') {
+  } else if (msg.type === 'response.started') {
+    responseKind.set(msg.responseId, msg.kind ?? 'reply');
     playedSamples.set(msg.responseId, 0);
-    if (!msg.paused) {
-      emit('playback.report', {
-        responseId: msg.responseId,
-        state: 'playing',
-        reason: 'natural',
-        frameSeq: Math.max(0, frameSeq - 1),
-        playedSamples: 0,
-      });
-    }
+    pcmRemainder.set(msg.responseId, Buffer.alloc(0));
+  } else if (msg.type === 'audio.output.start') {
+    if (!pcmRemainder.has(msg.responseId)) pcmRemainder.set(msg.responseId, Buffer.alloc(0));
+    if (msg.paused) pausedSet.add(msg.responseId);
   } else if (msg.type === 'audio.output.chunk') {
-    const samples = Buffer.from(msg.pcm, 'base64').length / 2;
-    playedSamples.set(msg.responseId, (playedSamples.get(msg.responseId) ?? 0) + samples);
+    const rid = msg.responseId;
+    let buf = Buffer.concat([pcmRemainder.get(rid) ?? Buffer.alloc(0), Buffer.from(msg.pcm, 'base64')]);
+    while (buf.length >= BYTES_PER_FRAME) {
+      playoutQueue.push({ rid, pcmBuf: buf.subarray(0, BYTES_PER_FRAME), realSamples: SAMPLES_PER_FRAME });
+      buf = buf.subarray(BYTES_PER_FRAME);
+    }
+    pcmRemainder.set(rid, buf);
+  } else if (msg.type === 'audio.output.end') {
+    const rid = msg.responseId;
+    const rem = pcmRemainder.get(rid);
+    if (rem && rem.length > 0) {
+      playoutQueue.push({ rid, pcmBuf: rem, realSamples: Math.floor(rem.length / 2) });
+    }
+    pcmRemainder.delete(rid);
+    audioEnded.add(rid);
   } else if (msg.type === 'playback.command') {
-    const currentPlayed = playedSamples.get(msg.responseId) ?? 0;
-    const state =
-      msg.operation === 'pause'
-        ? 'paused'
-        : msg.operation === 'resume'
-          ? 'playing'
-          : currentPlayed > 0
-            ? 'cancelled'
-            : 'discarded';
-    emit('playback.report', {
-      commandId: msg.commandId,
-      responseId: msg.responseId,
-      state,
-      reason: 'command',
-      frameSeq: Math.max(0, frameSeq - 1),
-      playedSamples: currentPlayed,
-    });
+    const rid = msg.responseId;
+    if (completedReported.has(rid)) {
+      sendReport(rid, msg.operation === 'cancel' ? 'discarded' : 'completed', 'command', msg.commandId);
+    } else if (msg.operation === 'pause') {
+      pausedSet.add(rid);
+      sendReport(rid, 'paused', 'command', msg.commandId);
+    } else if (msg.operation === 'resume') {
+      pausedSet.delete(rid);
+      startedReported.add(rid);
+      sendReport(rid, 'playing', 'command', msg.commandId);
+    } else if (msg.operation === 'cancel') {
+      pausedSet.delete(rid);
+      pcmRemainder.delete(rid);
+      completedReported.add(rid);
+      for (let i = playoutQueue.length - 1; i >= 0; i -= 1) {
+        if (playoutQueue[i].rid === rid) playoutQueue.splice(i, 1);
+      }
+      const started = (playedSamples.get(rid) ?? 0) > 0;
+      sendReport(rid, started ? 'cancelled' : 'discarded', 'command', msg.commandId);
+    }
   } else if (msg.type === 'opening.uninterruptible') {
     console.log('opening protected:', msg.playedRatio, msg.interruptibleRatio);
   } else if (msg.type === 'error') {

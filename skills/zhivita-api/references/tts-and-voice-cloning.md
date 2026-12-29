@@ -189,7 +189,7 @@ async def main():
                 pcm_chunks.extend(frame)  # 裸 linear16 PCM16LE 单声道音频分片
             else:
                 evt = json.loads(frame)
-                if evt.get("type") == "TurnComplete":
+                if evt.get("type") in ("TurnComplete", "TurnCancelled"):
                     print("Done:", evt, "pcm_bytes=", len(pcm_chunks))
                     break
                 if evt.get("type") == "error":
@@ -242,8 +242,8 @@ ws.on('message', (data, isBinary) => {
       flush: true,
     }));
     ws.send(JSON.stringify({ type: 'EndTurn', turn_id: 'turn-1' }));
-  } else if (msg.type === 'TurnComplete') {
-    console.log('合成完成:', msg.duration_ms, 'ms, chars=', msg.text_characters);
+  } else if (msg.type === 'TurnComplete' || msg.type === 'TurnCancelled') {
+    console.log('轮次结束:', msg.type, msg.duration_ms, 'ms');
     ws.send(JSON.stringify({ type: 'CloseStream' }));
   } else if (msg.type === 'error') {
     console.error('TTS error:', msg.error, 'request_id:', msg.request_id);

@@ -129,6 +129,14 @@
 | `TurnResumed` | `false` | 仅 `dual_stream` 下发：在 `EagerEndOfTurn` 后、未满 `end_silence_ms` 前用户继续说话；沿用同一 `turn_index`，下游应撤回前次预热 |
 | `EndOfTurn` | `true` | 静音达到 `end_silence_ms` 或收到 `ForceEndTurn`，本轮发言最终定稿，正式提交下游业务处理 |
 
+### `TurnInfo` 与 `WordInfo` 关键字段说明
+
+- `turn_index`（long，从 `1` 连续递增）+ `revision`（long，同一话轮内从 `1` 递增）：整句覆盖主键。
+- `audio_window_start_ms` / `audio_window_end_ms`（long）：连接级音频时间轴起止毫秒。
+- `words[]`：词级时间戳数组（可能为 `[]`），每项含 `word`（词文本）、`punctuation`（紧随标点，无标点为 `""`）、`start_ms`（long）、`end_ms`（long）及可选 `speaker_id`。
+- `confidence`（double `0.0 ~ 1.0`）与 `end_of_turn_confidence`（`EndOfTurn` 为 `1.0`，其余为 `0.0`）。
+- `trigger`（string）：触发原因枚举 `asr_sentence_start` / `asr_result_change` / `asr_final` / `vad_silence` / `force_end`。
+
 ---
 
 ## 5. 运行期 `error` 帧与关闭码
@@ -293,9 +301,66 @@ ws.on('close', () => {
 
 ### 6.4 Java 客户端 SDK（`com.yiwise:asr-sdk`）
 
+Maven 依赖（Java 8+）：
+
+```xml
+<dependency>
+    <groupId>com.yiwise</groupId>
+    <artifactId>asr-sdk</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+</dependency>
+```
+
+调用示例：
+
 ```java
-AsrClientOptions options = AsrClientOptions.builder(
-        URI.create("wss://platform.zhivita.com/v1/audio/asr/stream"))
-    .bearerToken(System.getenv("ZHIVITA_API_KEY"))
-    .build();
+import com.yiwise.asr.base.protocol.ConfigureRequest;
+import com.yiwise.asr.base.protocol.TurnInfo;
+import com.yiwise.asr.sdk.*;
+
+import java.net.URI;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
+
+public class ZhivitaAsrClientExample {
+    public static void main(String[] args) throws Exception {
+        AsrClientOptions options = AsrClientOptions.builder(
+                        URI.create("wss://platform.zhivita.com/v1/audio/asr/stream"))
+                .bearerToken(System.getenv("ZHIVITA_API_KEY"))
+                .build();
+
+        try (AsrWebSocketSession session = new AsrWebSocketClient().connect(options, new AsrEventListener() {
+            @Override
+            public void onConnected(AsrConnectedInfo info) {
+                System.out.println("Connected: requestId=" + info.requestId() + ", mode=" + info.mode());
+            }
+
+            @Override
+            public void onTurnInfo(TurnInfo turn) {
+                System.out.printf("[%s] turn=%d rev=%d final=%s text=%s%n",
+                        turn.event(), turn.turnIndex(), turn.revision(), turn.isFinal(), turn.transcript());
+            }
+        }).get(5, TimeUnit.SECONDS)) {
+
+            session.configure(new ConfigureRequest()
+                    .mode("dual_stream")
+                    .sampleRate(8000)
+                    .endSilenceMs(640)).get(5, TimeUnit.SECONDS);
+
+            session.sendContext(new AsrContextUpdate(
+                    1L,
+                    Arrays.asList("缙云县", "顺丰速运"),
+                    Collections.singletonList(new AsrContextUpdate.Message("user", "我要寄快递")),
+                    new AsrContextUpdate.Assistant("resp_1", 1L, "请问寄往哪里？")
+            )).get(5, TimeUnit.SECONDS);
+
+            // 每 160ms 发送一帧裸 PCM16LE（单轨 sendMonoAudio；双轨调用 sendConversationAudio）
+            session.sendMonoAudio(new byte[session.channelBytes()]).get(5, TimeUnit.SECONDS);
+
+            session.forceEndTurn().get(5, TimeUnit.SECONDS);
+            session.closeStream().get(5, TimeUnit.SECONDS);
+        }
+    }
+}
 ```

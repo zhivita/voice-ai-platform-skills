@@ -162,7 +162,11 @@ async def pacer_loop(ws, audio_queue: asyncio.Queue[tuple[bytes, bytes]], stop_e
             user_pcm, ai_pcm = silence, silence
 
         # user_then_ai 非交错前后拼接布局（静音期持续发全 0 帧）
-        await ws.send(user_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00") + ai_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00"))
+        try:
+            await ws.send(user_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00") + ai_pcm[:TRACK_BYTES].ljust(TRACK_BYTES, b"\x00"))
+        except websockets.ConnectionClosed:
+            stop_evt.set()
+            break
         next_tick += 0.160
         delay = next_tick - loop.time()
         if delay > 0:
@@ -175,33 +179,35 @@ async def recv_loop(ws, stop_evt: asyncio.Event):
     turns: dict[int, tuple[int, str]] = {}
     seen_actions: set[str] = set()
 
-    async for raw in ws:
-        msg = json.loads(raw)
-        mtype = msg.get("type")
+    try:
+        async for raw in ws:
+            msg = json.loads(raw)
+            mtype = msg.get("type")
 
-        if mtype == "TurnInfo":
-            # 严格按 turn_index + revision 整句覆盖快照，禁止增量拼接
-            t_idx, rev = int(msg["turn_index"]), int(msg["revision"])
-            if rev >= turns.get(t_idx, (-1, ""))[0]:
-                turns[t_idx] = (rev, msg.get("transcript", ""))
-            if msg.get("event") == "EndOfTurn" and msg.get("trigger") == "backchannel":
-                print(f"[用户附和 turn={t_idx}，仅展示不触发回复] {turns[t_idx][1]}")
-            else:
-                print(f"[{msg.get('event')} turn={t_idx} rev={rev}] {turns[t_idx][1]}")
+            if mtype == "TurnInfo":
+                # 严格按 turn_index + revision 整句覆盖快照，禁止增量拼接
+                t_idx, rev = int(msg["turn_index"]), int(msg["revision"])
+                if rev >= turns.get(t_idx, (-1, ""))[0]:
+                    turns[t_idx] = (rev, msg.get("transcript", ""))
+                if msg.get("event") == "EndOfTurn" and msg.get("trigger") == "backchannel":
+                    print(f"[用户附和 turn={t_idx}，仅展示不触发回复] {turns[t_idx][1]}")
+                else:
+                    print(f"[{msg.get('event')} turn={t_idx} rev={rev}] {turns[t_idx][1]}")
 
-        elif mtype == "InteractionAction":
-            action = msg.get("action") or {}
-            act_id = action.get("action_id")
-            if act_id and act_id in seen_actions:
-                continue
-            if act_id:
-                seen_actions.add(act_id)
-            print("InteractionAction:", action)
+            elif mtype == "InteractionAction":
+                action = msg.get("action") or {}
+                act_id = action.get("action_id")
+                if act_id and act_id in seen_actions:
+                    continue
+                if act_id:
+                    seen_actions.add(act_id)
+                print("InteractionAction:", action)
 
-        elif mtype == "error":
-            print("FDTC error:", msg.get("request_id"), msg.get("error"))
-            stop_evt.set()
-            break
+            elif mtype == "error":
+                print("FDTC error:", msg.get("request_id"), msg.get("error"))
+                break
+    finally:
+        stop_evt.set()
 
 
 async def main():

@@ -13,10 +13,20 @@
 - **计费说明**：暂定（模型广场卡片分类为按 Token 计费，预览接口响应按 `usage.input_count` 统计条数，最终单价与口径待正式上线公布）
 - **规划端点**：`POST https://platform.zhivita.com/v1/embeddings`
 
-### 预览调用形态（控制台预置契约参考）
+### 预览调用形态（模型广场与控制台预置契约参考）
 
 ```bash
-# 1. 文本批量向量化（JSON：role="query" 用于检索提问，role="document" 用于知识库建索引）
+# 1. 模型广场单条文本向量化预览
+curl -X POST "https://platform.zhivita.com/v1/embeddings" \
+  -H "Authorization: Bearer ${ZHIVITA_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "taiyi-audio-embedding",
+    "modality": "text",
+    "input": "新能源SUV续航里程与试驾预约政策"
+  }'
+
+# 2. 文本批量向量化预览（JSON：role="query" 用于检索提问，role="document" 用于知识库建索引）
 curl -X POST "https://platform.zhivita.com/v1/embeddings" \
   -H "Authorization: Bearer ${ZHIVITA_API_KEY}" \
   -H "Content-Type: application/json" \
@@ -27,7 +37,7 @@ curl -X POST "https://platform.zhivita.com/v1/embeddings" \
     "texts": ["新能源SUV续航里程与试驾预约政策"]
   }'
 
-# 2. 语音文件直传向量化（multipart/form-data：支持 wav / mp3 / flac / ogg / opus，最大 10 MiB）
+# 3. 语音文件直传向量化（multipart/form-data：支持 wav / mp3 / flac / ogg / opus，最大 10 MiB）
 curl -X POST "https://platform.zhivita.com/v1/embeddings" \
   -H "Authorization: Bearer ${ZHIVITA_API_KEY}" \
   -F "model=taiyi-audio-embedding" \

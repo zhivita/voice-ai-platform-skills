@@ -24,6 +24,35 @@ description: >-
 
 ---
 
+## 首次接入快速引导 SOP（创建 API Key -> 跑通一次最小调用）
+
+当用户刚安装本 Skill、询问“怎么开始接入”或要求“带我创建 API Key 并完成一次最小调用”时，请严格按以下三步交互式引导，不要一上来盲目生成大段业务改造代码：
+
+1. **第一步：检查并引导创建 / 安全配置 `ZHIVITA_API_KEY`**
+   - 先静默检查当前环境或项目 `.env` 是否已存在非空的 `ZHIVITA_API_KEY`（**严禁在终端或回复中明文回显完整密钥**，仅检查是否存在及前缀是否为 `sk-zv-live-`）。
+   - 若尚未配置，清晰引导用户完成创建：
+     1. 打开控制台密钥页：**`https://platform.zhivita.com/api-keys`**（登录控制台 -> 左侧「调用管理 -> API Key」），点击右上角 **「+ 创建 API Key」**；
+     2. 填写必填项 **「密钥名称」**（如 `Dev-Quickstart`），按需配置可选安全护栏（频率限制 `1 ~ 1,200 次/分` 默认 `120`、过期时间、月度预算上限、IPv4/IPv6 CIDR 白名单），点击 **「立即创建」**；
+     3. 复制生成的 `sk-zv-live-...` 密钥（**提醒用户：密钥明文仅在创建或更换时展示一次**）。
+   - 协助用户将密钥配置到当前终端环境变量（`export ZHIVITA_API_KEY="sk-zv-live-..."`）或项目根目录 `.env` 文件；**若写入 `.env`，必须同步检查并确保 `.env` 已加入 `.gitignore`**，防止密钥提交泄露。
+
+2. **第二步：0 成本快速验活密钥连通性**
+   - 密钥就绪后，可先用无需扣费的音色目录查询接口秒级验证鉴权、网络与 IP 白名单是否打通（返回 HTTP `200`、内置音色列表及顶层 `request_id` 即代表鉴权通过）：
+     ```bash
+     curl -sS -w "\nHTTP_STATUS:%{http_code}\n" "https://platform.zhivita.com/v1/audio/tts/voices" \
+       -H "Authorization: Bearer ${ZHIVITA_API_KEY}"
+     ```
+
+3. **第三步：询问目标能力并跑通一次最小可运行调用（Hello World）**
+   - 若用户尚未指定接口，简短列出可立即体验的最小调用选项供用户选择（选定后**先读取对应 `references/*.md`** 再结合用户项目语言生成并运行最小验证脚本）：
+     - **太一决策模型（`POST /v1/systemone`，无需本地音频文件，约 ¥0.0001）**：发送一段客服对话文本，体验 `taiyi-jev-pro` 40–60ms 输出校准概率与 NOTA 判别；
+     - **实时流式语音合成（`WSS /v1/audio/tts/stream`，无需本地麦克风）**：流式合成一句欢迎语并保存为本地 `tts_output.wav` 试听；
+     - **全双工实时语音 / 话轮控制 / 流式 ASR（`WSS /v1/realtime`、`/v1/tcm/listen`、`/v1/audio/asr/stream`）**：建立双协程 WebSocket 会话，验证 `session.ready`（接收开场白音频）或推送本地测试音频帧获取实时 `TurnInfo` 转写；
+     - **外呼辅助判别（`POST /v1/voice-assistant/classification` 或 `POST /v1/gender`）**：用两轮对话文本识别真人/AI 语音助手，或传入短音频测试男女声识别。
+   - 最小调用跑通并打印出真实响应与 `request_id` 后，再询问用户是否需要正式集成到当前业务代码中。
+
+---
+
 ## 核心防坑规则（Critical Rules — 必须始终遵守）
 
 1. **统一服务端 Bearer 鉴权、前端后端中转与 `X-Request-Id` 追踪**：
